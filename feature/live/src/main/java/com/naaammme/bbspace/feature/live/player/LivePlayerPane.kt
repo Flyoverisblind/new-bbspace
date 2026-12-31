@@ -17,11 +17,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +52,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.naaammme.bbspace.core.designsystem.component.BiliAsyncImage
 import com.naaammme.bbspace.core.designsystem.component.BiliImageVariant
+import com.naaammme.bbspace.core.designsystem.component.DanmakuSettingsSection
+import com.naaammme.bbspace.core.model.DanmakuConfig
 import com.naaammme.bbspace.core.model.LivePlaybackViewState
 import com.naaammme.bbspace.core.model.LiveQualityOption
 import com.naaammme.bbspace.core.model.LiveRoomMessage
@@ -73,6 +78,7 @@ import kotlinx.coroutines.flow.map
 
 @Suppress("UnsafeOptInUsageError")
 @androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LivePlayerPane(
     route: LiveRoute?,
@@ -82,7 +88,7 @@ internal fun LivePlayerPane(
     isFull: Boolean,
     onToggleFull: () -> Unit,
     onTogglePlay: () -> Unit,
-    onToggleDanmaku: (Boolean) -> Unit,
+    onDanmakuConfigChange: (DanmakuConfig) -> Unit,
     onRetry: () -> Unit,
     onSwitchQuality: (Int) -> Unit,
     settingsState: PlayerSettingsState,
@@ -94,6 +100,7 @@ internal fun LivePlayerPane(
     var showCtrl by remember { mutableStateOf(true) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var showDanmakuSettings by remember { mutableStateOf(false) }
     val qualityText = playbackState.playbackSource?.currentDescription
         ?.takeIf(String::isNotBlank)
         ?: "画质"
@@ -127,14 +134,16 @@ internal fun LivePlayerPane(
         playbackState.isPlaying,
         playbackState.error,
         showQualityDialog,
-        showInfoDialog
+        showInfoDialog,
+        showDanmakuSettings
     ) {
         if (
             showCtrl &&
             playbackState.isPlaying &&
             playbackState.error == null &&
             !showQualityDialog &&
-            !showInfoDialog
+            !showInfoDialog &&
+            !showDanmakuSettings
         ) {
             delay(3_000)
             showCtrl = false
@@ -229,14 +238,13 @@ internal fun LivePlayerPane(
                 fullText = if (isFull) "退出全屏" else "全屏",
                 playOn = playbackState.playbackSource != null,
                 qualityOn = (playbackState.playbackSource?.qualityOptions?.size ?: 0) > 1,
-                danmakuText = if (danmakuOn) "弹幕" else "弹幕关",
                 onTogglePlay = {
                     showCtrl = true
                     onTogglePlay()
                 },
-                onDanmakuClick = {
+                onDanmakuSettingsClick = {
                     showCtrl = true
-                    onToggleDanmaku(!danmakuOn)
+                    showDanmakuSettings = true
                 },
                 onQualityClick = {
                     showCtrl = true
@@ -298,6 +306,27 @@ internal fun LivePlayerPane(
             onDismiss = { showInfoDialog = false }
         )
     }
+
+    if (showDanmakuSettings) {
+        ModalBottomSheet(
+            onDismissRequest = { showDanmakuSettings = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DanmakuSettingsSection(
+                    config = settingsState.danmaku,
+                    onConfigChange = onDanmakuConfigChange
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -356,12 +385,11 @@ private fun LiveDanmakuEffect(
 private fun LivePlayerCtrlBar(
     playText: String,
     qualityText: String,
-    danmakuText: String,
     fullText: String,
     playOn: Boolean,
     qualityOn: Boolean,
     onTogglePlay: () -> Unit,
-    onDanmakuClick: () -> Unit,
+    onDanmakuSettingsClick: () -> Unit,
     onQualityClick: () -> Unit,
     onInfoClick: () -> Unit,
     onFullClick: () -> Unit,
@@ -399,9 +427,9 @@ private fun LivePlayerCtrlBar(
                 modifier = Modifier.weight(1f)
             )
             LiveCtrlBtn(
-                text = danmakuText,
+                text = "弹幕设置",
                 enabled = true,
-                onClick = onDanmakuClick,
+                onClick = onDanmakuSettingsClick,
                 modifier = Modifier.weight(1f)
             )
             LiveCtrlBtn(

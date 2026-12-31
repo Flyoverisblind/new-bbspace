@@ -7,6 +7,9 @@ import com.naaammme.bbspace.core.common.log.Logger
 import com.naaammme.bbspace.core.live.LiveRecommendRepository
 import com.naaammme.bbspace.core.live.LiveRepository
 import com.naaammme.bbspace.core.live.LiveRoomMessageRepository
+import com.naaammme.bbspace.core.model.DanmakuConfig
+import com.naaammme.bbspace.core.model.LiveEmoteItem
+import com.naaammme.bbspace.core.model.LiveEmotePackage
 import com.naaammme.bbspace.core.model.LivePlaybackError
 import com.naaammme.bbspace.core.model.LivePlaybackViewState
 import com.naaammme.bbspace.core.model.LiveRoomBrief
@@ -105,19 +108,67 @@ class LiveViewModel @Inject constructor(
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
+    private val _emotePackages = MutableStateFlow<List<LiveEmotePackage>>(emptyList())
+    val emotePackages: StateFlow<List<LiveEmotePackage>> = _emotePackages.asStateFlow()
+
+    private val _emoteLoading = MutableStateFlow(false)
+    val emoteLoading: StateFlow<Boolean> = _emoteLoading.asStateFlow()
+
+    private val _emoteError = MutableStateFlow<String?>(null)
+    val emoteError: StateFlow<String?> = _emoteError.asStateFlow()
+
     private var startJob: Job? = null
     private var briefJob: Job? = null
+    private var emoteJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var emoteRoomId: Long = 0L
     private var lastLikeAtMs = 0L
 
     private var candidateRooms: List<LiveRoute> = emptyList()
     private var candidateRoomKey: Long = 0L
     private var candidateIndex: Int = -1
 
+    /** 已访问过的直播间历史栈，用于下滑返回上一个直播间 */
+    private val historyStack = ArrayDeque<LiveRoute>()
+
+    /** 由 pickAdjacentRoom 选中、等待 openRoute 确认的直播间 */
+    private var pendingSwitchRoomId: Long = 0L
+
     fun openRoute(route: LiveRoute) {
-        val changed = _route.value?.roomId != route.roomId
+        val previous = _route.value
+        val changed = previous?.roomId != route.roomId
+        if (changed) {
+            val fromInternalSwitch = previous != null && pendingSwitchRoomId == route.roomId
+            if (previous != null && !fromInternalSwitch) {
+                // 外部入口（搜索 / 空间 / 推荐等）直接进入：重置历史与候选列表
+                historyStack.clear()
+                candidateRooms = emptyList()
+                candidateRoomKey = 0L
+                candidateIndex = -1
+            }
+            pendingSwitchRoomId = 0L
+            resetEmotes()
+        }
         _route.value = route
+        if (changed) {
+            prefetchCandidates(route.roomId)
+        }
         if (changed || _roomBrief.value?.roomId != route.roomId) {
             refreshRoomBrief(route)
+        }
+    }
+
+    private fun prefetchCandidates(roomId: Long) {
+        if (roomId <= 0L) return
+        if (candidateRoomKey == roomId && candidateRooms.isNotEmpty()) return
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            val loaded = loadCandidateRooms(roomId)
+            if (loaded.isNotEmpty() && _route.value?.roomId == roomId && candidateRoomKey != roomId) {
+                candidateRooms = loaded
+                candidateRoomKey = roomId
+                candidateIndex = -1
+            }
         }
     }
 
@@ -165,6 +216,13 @@ class LiveViewModel @Inject constructor(
         }
     }
 
+    fun updateDanmaku(config: DanmakuConfig) {
+        danmakuUpdateJob?.cancel()
+        danmakuUpdateJob = viewModelScope.launch {
+            playerSettings.setDanmaku(config)
+        }
+    }
+
     fun retry() {
         val target = route.value ?: return
         startJob?.cancel()
@@ -186,6 +244,79 @@ class LiveViewModel @Inject constructor(
             content = content,
             jumpFrom = jumpFrom
         )
+    }
+
+    /**
+     * 发送直播间表情面板中的表情弹幕
+     */
+    suspend fun sendEmote(item: LiveEmoteItem) {
+        val curRoute = route.value
+        val roomId = curRoute?.roomId ?: 0L
+        val jumpFrom = curRoute?.jumpFrom ?: LiveRouteTool.JUMP_FROM_UNKNOWN
+        val unique = item.unique.trim()
+        if (unique.isNotEmpty()) {
+            liveRoomMessageRepository.sendEmoteDanmaku(
+                roomId = roomId,
+                emoticonUnique = unique,
+                jumpFrom = jumpFrom
+            )
+        } else {
+            val text = item.emoji.trim()
+            require(text.isNotEmpty()) { "该表情暂不可用" }
+            liveRoomMessageRepository.sendDanmaku(
+                roomId = roomId,
+                content = text,
+                jumpFrom = jumpFrom
+            )
+        }
+    }
+
+    /**
+     * 加载当前直播间的表情包，失败时仅记录错误信息，面板会回退到内置常用表情
+     */
+    fun loadEmotes(force: Boolean = false) {
+        val roomId = route.value?.roomId ?: 0L
+        if (roomId <= 0L) return
+        if (!force) {
+            if (emoteRoomId == roomId && (_emoteLoading.value || _emotePackages.value.isNotEmpty() || _emoteError.value != null)) {
+                return
+            }
+        }
+        emoteJob?.cancel()
+        emoteRoomId = roomId
+        emoteJob = viewModelScope.launch {
+            _emoteLoading.value = true
+            _emoteError.value = null
+            try {
+                val packages = liveRepository.fetchRoomEmotes(roomId)
+                if (route.value?.roomId == roomId) {
+                    _emotePackages.value = packages
+                    if (packages.isEmpty()) {
+                        _emoteError.value = "当前直播间暂无可用表情"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.w(TAG) { "获取直播间表情失败: ${e.message}" }
+                if (route.value?.roomId == roomId && _emotePackages.value.isEmpty()) {
+                    _emoteError.value = e.message?.takeIf(String::isNotBlank) ?: "表情加载失败"
+                }
+            } finally {
+                if (route.value?.roomId == roomId) {
+                    _emoteLoading.value = false
+                }
+            }
+        }
+    }
+
+    private fun resetEmotes() {
+        emoteJob?.cancel()
+        emoteJob = null
+        emoteRoomId = 0L
+        _emotePackages.value = emptyList()
+        _emoteLoading.value = false
+        _emoteError.value = null
     }
 
     fun toggleFollow() {
@@ -233,10 +364,30 @@ class LiveViewModel @Inject constructor(
     /**
      * 获取相邻的推荐直播间，用于上下滑动 / 换一间
      *
+     * 向下（[forward] = false）时优先回到上一个访问过的直播间；
+     * 没有历史记录时再从推荐列表中取上一个候选。
+     *
      * @param forward true 为下一个直播间，false 为上一个直播间
      */
     suspend fun pickAdjacentRoom(forward: Boolean): LiveRoute? {
         val current = _route.value ?: return null
+        if (!forward) {
+            while (historyStack.isNotEmpty()) {
+                val previous = historyStack.removeLast()
+                if (previous.roomId != current.roomId) {
+                    pendingSwitchRoomId = previous.roomId
+                    val idx = candidateRooms.indexOfFirst { it.roomId == previous.roomId }
+                    if (idx >= 0) {
+                        candidateIndex = idx
+                        candidateRoomKey = previous.roomId
+                    } else {
+                        candidateRoomKey = 0L
+                        candidateIndex = -1
+                    }
+                    return previous
+                }
+            }
+        }
         if (candidateRooms.isEmpty() || candidateRoomKey != current.roomId) {
             val loaded = loadCandidateRooms(current.roomId)
             if (loaded.isEmpty()) return null
@@ -254,8 +405,15 @@ class LiveViewModel @Inject constructor(
         val picked = candidateRooms[candidateIndex]
         if (picked.roomId != current.roomId) {
             candidateRoomKey = picked.roomId
+            historyStack.removeAll { it.roomId == current.roomId }
+            historyStack.addLast(current)
+            while (historyStack.size > MAX_HISTORY_SIZE) {
+                historyStack.removeFirst()
+            }
+            pendingSwitchRoomId = picked.roomId
+            return picked
         }
-        return picked.takeIf { it.roomId != current.roomId }
+        return null
     }
 
     fun consumeNotice() {
@@ -319,12 +477,16 @@ class LiveViewModel @Inject constructor(
         startJob = null
         briefJob?.cancel()
         briefJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        resetEmotes()
         super.onCleared()
     }
 
     private companion object {
         const val TAG = "LiveViewModel"
         const val LIKE_THROTTLE_MS = 350L
+        const val MAX_HISTORY_SIZE = 30
     }
 }
 

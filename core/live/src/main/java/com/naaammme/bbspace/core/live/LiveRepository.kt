@@ -4,6 +4,8 @@ import android.os.Build
 import com.naaammme.bbspace.core.common.BiliConstants
 import com.naaammme.bbspace.core.common.media.httpsImageUrl
 import com.naaammme.bbspace.core.auth.AuthStore
+import com.naaammme.bbspace.core.model.LiveEmoteItem
+import com.naaammme.bbspace.core.model.LiveEmotePackage
 import com.naaammme.bbspace.core.model.LivePlaybackSource
 import com.naaammme.bbspace.core.model.LiveQualityOption
 import com.naaammme.bbspace.core.model.LiveRecordItem
@@ -100,6 +102,93 @@ class LiveRepository @Inject constructor(
             attention = data.optLong("attention", 0L).coerceAtLeast(0L),
             online = data.optLong("online", 0L).coerceAtLeast(0L)
         )
+    }
+
+    /**
+     * 获取直播间表情面板数据（需要登录态），返回若干表情包
+     */
+    suspend fun fetchRoomEmotes(roomId: Long): List<LiveEmotePackage> {
+        if (roomId <= 0L) return emptyList()
+        val ts = System.currentTimeMillis() / 1000L
+        val json = restClient.getSigned(
+            url = "${BiliConstants.BASE_URL_LIVE_API}$LIVE_EMOTE_LIST_ENDPOINT",
+            params = restParamBuilder.app(BiliRestProfile.APP, ts, authStore.accessToken) + mapOf(
+                "platform" to "pc",
+                "room_id" to roomId.toString()
+            ),
+            profile = BiliRestProfile.APP
+        )
+        val code = json.optInt("code", 0)
+        if (code != 0) {
+            val message = json.optString("message").takeIf(String::isNotBlank)
+            throw IllegalStateException(
+                when (code) {
+                    -101 -> "登录后可加载直播间表情"
+                    else -> message ?: "表情加载失败（$code）"
+                }
+            )
+        }
+        val list = json.optJSONObjectSafe("data")?.optJSONArraySafe("data") ?: return emptyList()
+        return buildList {
+            for (i in 0 until list.length()) {
+                val pkg = list.optJSONObject(i) ?: continue
+                val emoticons = pkg.optJSONArraySafe("emoticons") ?: continue
+                val emotes = buildList {
+                    for (j in 0 until emoticons.length()) {
+                        val item = emoticons.optJSONObject(j) ?: continue
+                        val url = normalizeLiveImageUrl(item.optString("url"))
+                        val emoji = item.optString("emoji").trim()
+                        if (url.isBlank() && emoji.isBlank()) continue
+                        add(
+                            LiveEmoteItem(
+                                emoji = emoji,
+                                url = url,
+                                width = item.optInt("width", 0).coerceAtLeast(0),
+                                height = item.optInt("height", 0).coerceAtLeast(0),
+                                unique = item.optString("emoticon_unique").trim(),
+                                unlocked = item.optInt("perm", 0) != 0,
+                                unlockText = item.optString("unlock_show_text")
+                                    .trim()
+                                    .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) },
+                                unlockColor = parseHexColor(item.optString("unlock_show_color"))
+                            )
+                        )
+                    }
+                }
+                if (emotes.isEmpty()) continue
+                add(
+                    LiveEmotePackage(
+                        pkgType = pkg.optInt("pkg_type", 0),
+                        coverUrl = normalizeLiveImageUrl(pkg.optString("current_cover"))
+                            .takeIf(String::isNotBlank)
+                            ?: emotes.firstOrNull()?.url,
+                        emotes = emotes
+                    )
+                )
+            }
+        }
+    }
+
+    private fun normalizeLiveImageUrl(raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return ""
+        return when {
+            text.startsWith("//") -> "https:$text"
+            else -> text.httpsImageUrl()
+        }
+    }
+
+    private fun parseHexColor(raw: String?): Int? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val hex = when {
+            text.startsWith("#") -> text.substring(1)
+            text.startsWith("0x", ignoreCase = true) -> text.substring(2)
+            else -> text
+        }
+        if (hex.length != 6 && hex.length != 8) return null
+        val value = hex.toLongOrNull(16) ?: return null
+        return if (hex.length == 6) (0xFF000000L or value).toInt() else value.toInt()
     }
 
     /**
@@ -619,6 +708,7 @@ class LiveRepository @Inject constructor(
         const val ROOM_PLAY_INFO_ENDPOINT = "/xlive/app-room/v2/index/getRoomPlayInfo"
         const val ROOM_INFO_ENDPOINT = "/room/v1/Room/get_info"
         const val MASTER_INFO_ENDPOINT = "/live_user/v1/Master/info"
+        const val LIVE_EMOTE_LIST_ENDPOINT = "/xlive/web-ucenter/v2/emoticon/GetEmoticons"
         const val RELATION_ENDPOINT = "/x/relation"
         const val LIKE_INTERACT_ENDPOINT = "/xlive/web-ucenter/v1/interact/likeInteract"
         const val ROOM_ENTRY_ACTION_ENDPOINT = "/xlive/app-room/v1/index/roomEntryAction"

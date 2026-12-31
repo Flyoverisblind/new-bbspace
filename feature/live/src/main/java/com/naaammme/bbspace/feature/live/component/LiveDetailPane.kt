@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +48,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -86,6 +84,8 @@ import com.naaammme.bbspace.core.designsystem.component.AvatarImage
 import com.naaammme.bbspace.core.designsystem.component.BiliAsyncImage
 import com.naaammme.bbspace.core.designsystem.component.BiliImageVariant
 import com.naaammme.bbspace.core.designsystem.component.StateMessageCard
+import com.naaammme.bbspace.core.model.LiveEmoteItem
+import com.naaammme.bbspace.core.model.LiveEmotePackage
 import com.naaammme.bbspace.core.model.LivePlaybackViewState
 import com.naaammme.bbspace.core.model.LiveRoomMessage
 import com.naaammme.bbspace.core.model.LiveRoomSessionState
@@ -108,6 +108,11 @@ internal fun LiveDetailPane(
     danmakuOn: Boolean,
     onToggleDanmaku: (Boolean) -> Unit,
     onSendDanmaku: suspend (String) -> Unit,
+    onSendEmote: suspend (LiveEmoteItem) -> Unit,
+    emotePackages: List<LiveEmotePackage>,
+    emoteLoading: Boolean,
+    emoteError: String?,
+    onLoadEmotes: (Boolean) -> Unit,
     onLike: () -> Unit,
     onRetry: () -> Unit,
     onToggleFull: () -> Unit,
@@ -120,7 +125,7 @@ internal fun LiveDetailPane(
         modifier = modifier
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = horizontalPad, vertical = 8.dp),
+            .padding(horizontal = horizontalPad, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         LiveDetailMessageList(
@@ -135,6 +140,11 @@ internal fun LiveDetailPane(
                 danmakuOn = danmakuOn,
                 onToggleDanmaku = onToggleDanmaku,
                 onSendDanmaku = onSendDanmaku,
+                onSendEmote = onSendEmote,
+                emotePackages = emotePackages,
+                emoteLoading = emoteLoading,
+                emoteError = emoteError,
+                onLoadEmotes = onLoadEmotes,
                 onLike = onLike,
                 onRetry = onRetry,
                 onToggleFull = onToggleFull,
@@ -241,7 +251,9 @@ private fun LiveDetailMessageList(
             ) {
                 StateMessageCard(
                     text = "暂时还没有收到弹幕",
-                    modifier = Modifier.align(Alignment.Center)
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
                 )
             } else {
                 LazyColumn(
@@ -680,6 +692,11 @@ private fun LiveDanmakuInputBar(
     danmakuOn: Boolean,
     onToggleDanmaku: (Boolean) -> Unit,
     onSendDanmaku: suspend (String) -> Unit,
+    onSendEmote: suspend (LiveEmoteItem) -> Unit,
+    emotePackages: List<LiveEmotePackage>,
+    emoteLoading: Boolean,
+    emoteError: String?,
+    onLoadEmotes: (Boolean) -> Unit,
     onLike: () -> Unit,
     onRetry: () -> Unit,
     onToggleFull: () -> Unit,
@@ -741,25 +758,46 @@ private fun LiveDanmakuInputBar(
         if (error != null) error = null
     }
 
+    fun sendEmote(item: LiveEmoteItem) {
+        if (!enabled || sending) return
+        scope.launch {
+            sending = true
+            error = null
+            try {
+                onSendEmote(item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                error = e.message?.takeIf(String::isNotBlank) ?: "发送表情失败"
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    LaunchedEffect(emojiPanel, enabled) {
+        if (emojiPanel) {
+            keyboard?.hide()
+            focusManager.clearFocus(force = true)
+            if (enabled) {
+                onLoadEmotes(false)
+            }
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         AnimatedVisibility(visible = emojiPanel) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                QUICK_EMOJIS.forEach { token ->
-                    SuggestionChip(
-                        onClick = { appendEmoji(token) },
-                        label = { Text(token) }
-                    )
-                }
-            }
+            LiveEmotePanel(
+                packages = emotePackages,
+                loading = emoteLoading,
+                error = emoteError,
+                onRetry = { onLoadEmotes(true) },
+                onPickToken = ::appendEmoji,
+                onPickEmote = ::sendEmote
+            )
         }
 
         error?.takeIf(String::isNotBlank)?.let { err ->
@@ -942,14 +980,3 @@ private fun LiveDanmakuInputBar(
 }
 
 private const val AUTO_SCROLL_COALESCE_MS = 80L
-
-private val QUICK_EMOJIS = listOf(
-    "[打call]",
-    "[吃瓜]",
-    "[捂脸]",
-    "[妙啊]",
-    "[赞]",
-    "[星星眼]",
-    "[热词系列_好活]",
-    "[doge]"
-)

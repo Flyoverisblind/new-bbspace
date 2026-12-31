@@ -146,10 +146,47 @@ class LiveRoomMessageRepository @Inject constructor(
         require(roomId > 0L) { "直播间 roomId 无效" }
         val msg = content.trim()
         require(msg.isNotEmpty()) { "弹幕内容不能为空" }
+        sendDanmakuInternal(
+            roomId = roomId,
+            msg = msg,
+            jumpFrom = jumpFrom,
+            dmType = "0",
+            emoticonOptions = null
+        )
+    }
+
+    /**
+     * 发送表情弹幕：msg 传表情的 emoticon_unique，dm_type 固定为 1
+     */
+    suspend fun sendEmoteDanmaku(
+        roomId: Long,
+        emoticonUnique: String,
+        jumpFrom: Int
+    ) {
+        require(roomId > 0L) { "直播间 roomId 无效" }
+        val unique = emoticonUnique.trim()
+        require(unique.isNotEmpty()) { "表情标识不能为空" }
+        sendDanmakuInternal(
+            roomId = roomId,
+            msg = unique,
+            jumpFrom = jumpFrom,
+            dmType = "1",
+            emoticonOptions = EMOTE_OPTIONS_RAW
+        )
+    }
+
+    private suspend fun sendDanmakuInternal(
+        roomId: Long,
+        msg: String,
+        jumpFrom: Int,
+        dmType: String,
+        emoticonOptions: String?
+    ) {
         val accessToken = authProvider.accessToken.takeIf(String::isNotBlank)
             ?: throw IllegalStateException("请先登录后再发送弹幕")
         val mid = authProvider.mid.takeIf { it > 0L }
             ?: throw IllegalStateException("当前账号信息无效")
+        val isEmote = dmType != "0"
         val sentAtMs = System.currentTimeMillis()
         val ts = System.currentTimeMillis() / 1000L
         val dataExtend = buildBasicDataExtend()
@@ -169,7 +206,10 @@ class LiveRoomMessageRepository @Inject constructor(
                 put("color", DEFAULT_DANMAKU_COLOR.toString())
                 put("data_extend", dataExtend)
                 put("device", BiliConstants.PLATFORM)
-                put("dm_type", "0")
+                put("dm_type", dmType)
+                if (emoticonOptions != null) {
+                    put("emoticonOptions", emoticonOptions)
+                }
                 put("flow_extend", DEFAULT_FLOW_EXTEND)
                 put("fontsize", DEFAULT_DANMAKU_FONT_SIZE.toString())
                 put("jumpfrom", jumpFrom.toString())
@@ -195,6 +235,7 @@ class LiveRoomMessageRepository @Inject constructor(
             },
             profile = BiliRestProfile.APP
         )
+        if (isEmote) return
         runCatching {
             publishedRecordRepo.save(
                 buildLiveDanmakuRecord(
@@ -1207,6 +1248,7 @@ class LiveRoomMessageRepository @Inject constructor(
         const val DANMU_INFO_ENDPOINT = "/xlive/app-room/v1/index/getDanmuInfo"
         const val SEND_DANMAKU_ENDPOINT = "/xlive/app-room/v1/dM/sendmsg"
         const val DEFAULT_DANMAKU_MODE = 1
+        const val EMOTE_OPTIONS_RAW = "[object Object]"
         const val DEFAULT_DANMAKU_FONT_SIZE = 25
         const val DEFAULT_DANMAKU_COLOR = 0xFFFFFF
         const val DEFAULT_LAUNCH_ID = "-99998"

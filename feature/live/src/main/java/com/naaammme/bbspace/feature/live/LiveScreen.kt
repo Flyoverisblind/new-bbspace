@@ -80,6 +80,9 @@ fun LiveScreen(
     val isFollowing by viewModel.isFollowing.collectAsStateWithLifecycle()
     val followBusy by viewModel.followBusy.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
+    val emotePackages by viewModel.emotePackages.collectAsStateWithLifecycle()
+    val emoteLoading by viewModel.emoteLoading.collectAsStateWithLifecycle()
+    val emoteError by viewModel.emoteError.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
     val act = LocalActivity.current
     val context = LocalContext.current
@@ -199,7 +202,7 @@ fun LiveScreen(
                 isFull = true,
                 onToggleFull = toggleFull,
                 onTogglePlay = viewModel::togglePlayPause,
-                onToggleDanmaku = viewModel::setDanmakuEnabled,
+                onDanmakuConfigChange = viewModel::updateDanmaku,
                 onRetry = viewModel::retry,
                 onSwitchQuality = viewModel::switchQuality,
                 settingsState = settingsState,
@@ -288,12 +291,18 @@ fun LiveScreen(
                     popularCount = popularCount,
                     roomPanel = roomPanel,
                     isExpanded = isExpanded,
+                    emotePackages = emotePackages,
+                    emoteLoading = emoteLoading,
+                    emoteError = emoteError,
+                    onLoadEmotes = viewModel::loadEmotes,
+                    onSendEmote = viewModel::sendEmote,
                     onNextRoom = { switchRoom(true) },
                     onPreviousRoom = { switchRoom(false) },
                     onMinimize = onMinimize,
                     onToggleFull = toggleFull,
                     onTogglePlay = viewModel::togglePlayPause,
                     onToggleDanmaku = viewModel::setDanmakuEnabled,
+                    onDanmakuConfigChange = viewModel::updateDanmaku,
                     onRetry = viewModel::retry,
                     onSwitchQuality = viewModel::switchQuality,
                     onSendDanmaku = viewModel::sendDanmaku,
