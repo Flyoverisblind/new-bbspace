@@ -8,13 +8,17 @@ import com.naaammme.bbspace.core.model.LivePlaybackSource
 import com.naaammme.bbspace.core.model.LiveQualityOption
 import com.naaammme.bbspace.core.model.LiveRecordItem
 import com.naaammme.bbspace.core.model.LiveRecordPage
+import com.naaammme.bbspace.core.model.LiveRoomBrief
 import com.naaammme.bbspace.core.model.LiveStatus
 import com.naaammme.bbspace.infra.crypto.DeviceIdentity
 import com.naaammme.bbspace.infra.network.BiliRestClient
 import com.naaammme.bbspace.infra.network.BiliRestParamBuilder
 import com.naaammme.bbspace.infra.network.BiliRestProfile
+import java.text.SimpleDateFormat
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,6 +45,126 @@ class LiveRepository @Inject constructor(
             profile = BiliRestProfile.APP
         )
         return parsePlaybackSource(roomId, json)
+    }
+
+    /**
+     * 获取直播间基础信息与主播资料，用于直播间头部展示
+     */
+    suspend fun fetchRoomBrief(roomId: Long): LiveRoomBrief? {
+        if (roomId <= 0L) return null
+        val ts = System.currentTimeMillis() / 1000L
+        val json = restClient.getSigned(
+            url = "${BiliConstants.BASE_URL_LIVE_API}$ROOM_INFO_ENDPOINT",
+            params = restParamBuilder.app(BiliRestProfile.APP, ts, authStore.accessToken) + mapOf(
+                "room_id" to roomId.toString()
+            ),
+            profile = BiliRestProfile.APP
+        )
+        val data = json.optJSONObjectSafe("data") ?: return null
+        val uid = data.optLong("uid", 0L).coerceAtLeast(0L)
+        var anchorName: String? = null
+        var anchorAvatar: String? = null
+        if (uid > 0L) {
+            try {
+                val infoJson = restClient.getSigned(
+                    url = "${BiliConstants.BASE_URL_LIVE_API}$MASTER_INFO_ENDPOINT",
+                    params = restParamBuilder.app(
+                        BiliRestProfile.APP,
+                        System.currentTimeMillis() / 1000L,
+                        authStore.accessToken
+                    ) + mapOf("uid" to uid.toString()),
+                    profile = BiliRestProfile.APP
+                )
+                val info = infoJson.optJSONObjectSafe("data")?.optJSONObjectSafe("info")
+                anchorName = info?.optString("uname")?.takeIf(String::isNotBlank)
+                anchorAvatar = info?.optString("face").orEmpty()
+                    .httpsImageUrl()
+                    .takeIf { it.startsWith("http", ignoreCase = true) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 主播资料获取失败不影响直播间主体信息
+            }
+        }
+        val resolvedRoomId = data.optLong("room_id", roomId).takeIf { it > 0L } ?: roomId
+        return LiveRoomBrief(
+            roomId = resolvedRoomId,
+            uid = uid,
+            title = data.optString("title").takeIf(String::isNotBlank),
+            areaName = data.optString("area_name").takeIf(String::isNotBlank),
+            parentAreaName = data.optString("parent_area_name").takeIf(String::isNotBlank),
+            anchorName = anchorName,
+            anchorAvatar = anchorAvatar,
+            liveStatus = LiveStatus.from(data.optInt("live_status", 0)),
+            liveStartTimeSec = parseLiveStartTimeSec(data),
+            attention = data.optLong("attention", 0L).coerceAtLeast(0L),
+            online = data.optLong("online", 0L).coerceAtLeast(0L)
+        )
+    }
+
+    /**
+     * 查询当前账号是否已关注该 UP 主，未登录或失败返回 null
+     */
+    suspend fun fetchRelationFollowed(uid: Long): Boolean? {
+        if (uid <= 0L) return null
+        val token = authStore.accessToken.takeIf(String::isNotBlank) ?: return null
+        return try {
+            val json = restClient.getSigned(
+                url = "${BiliConstants.BASE_URL_API}$RELATION_ENDPOINT",
+                params = restParamBuilder.app(
+                    BiliRestProfile.APP,
+                    System.currentTimeMillis() / 1000L,
+                    token
+                ) + mapOf("fid" to uid.toString()),
+                profile = BiliRestProfile.APP
+            )
+            val attribute = json.optJSONObjectSafe("data")?.optInt("attribute", 0) ?: 0
+            attribute == 2 || attribute == 6
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 直播间点赞
+     */
+    suspend fun sendLike(roomId: Long, anchorUid: Long) {
+        require(roomId > 0L) { "直播间 roomId 无效" }
+        val token = authStore.accessToken.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("请先登录后再点赞")
+        val mid = authStore.mid.takeIf { it > 0L }
+            ?: throw IllegalStateException("当前账号信息无效")
+        val csrf = authStore.biliJct.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("登录信息已失效，请重新登录")
+        val ts = System.currentTimeMillis() / 1000L
+        restClient.postSigned(
+            url = "${BiliConstants.BASE_URL_LIVE_API}$LIKE_INTERACT_ENDPOINT",
+            params = restParamBuilder.app(BiliRestProfile.APP, ts, token) + buildMap {
+                put("click_time", "1")
+                put("room_id", roomId.toString())
+                put("uid", mid.toString())
+                put("anchor_id", anchorUid.coerceAtLeast(0L).toString())
+                put("csrf", csrf)
+                put("csrf_token", csrf)
+            },
+            profile = BiliRestProfile.APP
+        )
+    }
+
+    private fun parseLiveStartTimeSec(data: JSONObject): Long {
+        val direct = data.optLong("live_start_time", 0L)
+        if (direct > 0L) return direct
+        val raw = data.optString("live_time").trim()
+        if (raw.isBlank() || raw.startsWith("0000-00-00")) return 0L
+        return runCatching {
+            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+                .parse(raw)
+                ?.time
+                ?.div(1000L)
+                ?: 0L
+        }.getOrDefault(0L)
     }
 
     suspend fun reportRoomEntryAction(
@@ -493,6 +617,10 @@ class LiveRepository @Inject constructor(
 
     private companion object {
         const val ROOM_PLAY_INFO_ENDPOINT = "/xlive/app-room/v2/index/getRoomPlayInfo"
+        const val ROOM_INFO_ENDPOINT = "/room/v1/Room/get_info"
+        const val MASTER_INFO_ENDPOINT = "/live_user/v1/Master/info"
+        const val RELATION_ENDPOINT = "/x/relation"
+        const val LIKE_INTERACT_ENDPOINT = "/xlive/web-ucenter/v1/interact/likeInteract"
         const val ROOM_ENTRY_ACTION_ENDPOINT = "/xlive/app-room/v1/index/roomEntryAction"
         const val LIVE_RECORD_LIST_ENDPOINT = "/xlive/web-room/v1/videoService/GetOtherSliceList"
         const val LIVE_RECORD_STREAM_ENDPOINT = "/xlive/web-room/v1/videoService/GetUserSliceStream"

@@ -103,7 +103,16 @@ fun PlaybackHost(
             LiveScreen(
                 onBack = onDismissExpanded,
                 viewModel = liveViewModel,
-                hostExpanded = true
+                hostExpanded = true,
+                onMinimize = if (miniPlayerAvailable) {
+                    { playbackHostViewModel.minimize() }
+                } else {
+                    null
+                },
+                onSwitchRoom = { route ->
+                    liveViewModel.openRoute(route)
+                    playbackHostViewModel.openLive(route)
+                }
             )
         }
 

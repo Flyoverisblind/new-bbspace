@@ -8,8 +8,10 @@ import com.naaammme.bbspace.core.common.media.httpsImageUrl
 import com.naaammme.bbspace.core.auth.AuthRepository
 import com.naaammme.bbspace.core.published.PublishedRecordRepository
 import com.naaammme.bbspace.core.model.LiveRoomEmote
+import com.naaammme.bbspace.core.model.LiveRoomGift
 import com.naaammme.bbspace.core.model.LiveRoomMedal
 import com.naaammme.bbspace.core.model.LiveRoomMessage
+import com.naaammme.bbspace.core.model.LiveRoomSuperChat
 import com.naaammme.bbspace.core.model.LiveRoomPanelState
 import com.naaammme.bbspace.core.model.LiveRoomSessionState
 import com.naaammme.bbspace.core.model.LiveRoomUser
@@ -405,6 +407,38 @@ class LiveRoomMessageRepository @Inject constructor(
                     onMessage(msg)
                     return@forEach
                 }
+                parseGiftMessage(json, localIdGen.incrementAndGet())?.let { msg ->
+                    onMessage(msg)
+                    return@forEach
+                }
+                parseSuperChatMessage(json, localIdGen.incrementAndGet())?.let { superChat ->
+                    val nowMs = SystemClock.elapsedRealtime()
+                    emitState { state ->
+                        state.copy(
+                            superChats = mergeSuperChats(
+                                current = state.superChats,
+                                incoming = superChat,
+                                deletedIds = null,
+                                nowMs = nowMs
+                            )
+                        )
+                    }
+                    return@forEach
+                }
+                parseSuperChatDeleteIds(json)?.let { ids ->
+                    val nowMs = SystemClock.elapsedRealtime()
+                    emitState { state ->
+                        state.copy(
+                            superChats = mergeSuperChats(
+                                current = state.superChats,
+                                incoming = null,
+                                deletedIds = ids,
+                                nowMs = nowMs
+                            )
+                        )
+                    }
+                    return@forEach
+                }
                 parsePanelPatch(json)?.let { patch ->
                     emitState {
                         it.copy(panel = it.panel.merge(patch))
@@ -619,6 +653,184 @@ class LiveRoomMessageRepository @Inject constructor(
     private fun JSONObject.optNonBlankString(key: String): String? {
         val value = optString(key, "").trim()
         return value.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    }
+
+    /**
+     * 解析礼物 / 上舰消息，转为直播间消息流中的特殊消息
+     */
+    private fun parseGiftMessage(
+        json: JSONObject,
+        localId: Long
+    ): LiveRoomMessage? {
+        val cmd = json.optString("cmd").substringBefore(':')
+        if (cmd != CMD_SEND_GIFT && cmd != CMD_GUARD_BUY) return null
+        val data = json.optJSONObject("data") ?: return null
+        val timestamp = data.optLong("timestamp", 0L).let { raw ->
+            if (raw in 1L until 10_000_000_000L) raw * 1000L else raw
+        }
+        return when (cmd) {
+            CMD_SEND_GIFT -> {
+                val giftName = data.optNonBlankString("giftName")
+                    ?: data.optNonBlankString("gift_name")
+                    ?: return null
+                val num = data.optInt("num", 1).coerceAtLeast(1)
+                val uid = data.optLong("uid", 0L)
+                val userName = data.optNonBlankString("uname") ?: "用户$uid"
+                val avatar = data.optString("face").orEmpty()
+                    .httpsImageUrl()
+                    .takeIf { it.startsWith("http", ignoreCase = true) }
+                val iconUrl = data.optNonBlankString("giftIcon")
+                    ?: data.optNonBlankString("gift_icon")
+                LiveRoomMessage(
+                    localId = localId,
+                    cmd = cmd,
+                    content = "投喂 $giftName ×$num",
+                    user = LiveRoomUser(uid = uid, name = userName, avatar = avatar),
+                    sendTimeMs = timestamp,
+                    gift = LiveRoomGift(
+                        giftName = giftName,
+                        num = num,
+                        price = data.optInt("price", 0),
+                        coinType = data.optNonBlankString("coin_type"),
+                        iconUrl = iconUrl?.httpsImageUrl()?.takeIf { it.startsWith("http", ignoreCase = true) }
+                    )
+                )
+            }
+
+            CMD_GUARD_BUY -> {
+                val guardLevel = data.optInt("guard_level", 0)
+                val guardName = data.optNonBlankString("guard_name")
+                    ?: data.optNonBlankString("gift_name")
+                    ?: when (guardLevel) {
+                        1 -> "总督"
+                        2 -> "提督"
+                        3 -> "舰长"
+                        else -> "大航海"
+                    }
+                val num = data.optInt("num", 1).coerceAtLeast(1)
+                val uid = data.optLong("uid", 0L)
+                val userName = data.optNonBlankString("username")
+                    ?: data.optNonBlankString("uname")
+                    ?: "用户$uid"
+                val avatar = data.optString("face").orEmpty()
+                    .httpsImageUrl()
+                    .takeIf { it.startsWith("http", ignoreCase = true) }
+                LiveRoomMessage(
+                    localId = localId,
+                    cmd = cmd,
+                    content = "开通了 $guardName ×$num",
+                    user = LiveRoomUser(uid = uid, name = userName, avatar = avatar),
+                    sendTimeMs = timestamp,
+                    gift = LiveRoomGift(
+                        giftName = guardName,
+                        num = num,
+                        price = data.optInt("price", 0),
+                        isGuard = true
+                    )
+                )
+            }
+
+            else -> null
+        }
+    }
+
+    /**
+     * 解析醒目留言（Super Chat）
+     */
+    private fun parseSuperChatMessage(
+        json: JSONObject,
+        localId: Long
+    ): LiveRoomSuperChat? {
+        if (json.optString("cmd").substringBefore(':') != CMD_SUPER_CHAT) return null
+        val data = json.optJSONObject("data") ?: return null
+        val content = data.optNonBlankString("message") ?: return null
+        val durationSec = data.optLong("time").takeIf { it > 0L }
+            ?: (data.optLong("end_time") - data.optLong("start_time")).coerceAtLeast(0L)
+        if (durationSec <= 0L) return null
+        val scId = data.optLong("id", 0L).takeIf { it > 0L } ?: localId
+        val uinfo = data.optJSONObject("uinfo")
+        val legacyUser = data.optJSONObject("user_info")
+        val baseObj = uinfo?.optJSONObject("base")
+        val uid = uinfo?.optLong("uid", 0L)?.takeIf { it > 0L } ?: data.optLong("uid", 0L)
+        val userName = baseObj?.optString("name")?.takeIf(String::isNotBlank)
+            ?: legacyUser?.optString("uname").orEmpty()
+        val avatarRaw = baseObj?.optString("face")?.takeIf(String::isNotBlank)
+            ?: legacyUser?.optString("face").orEmpty()
+        val avatar = avatarRaw.httpsImageUrl().takeIf { it.startsWith("http", ignoreCase = true) }
+        val user = LiveRoomUser(
+            uid = uid,
+            name = userName,
+            avatar = avatar,
+            nameColor = baseObj?.optString("name_color_str")?.takeIf(String::isNotBlank)
+                ?: legacyUser?.optString("name_color")?.takeIf(String::isNotBlank)
+        ).takeIf { it.uid > 0L || it.name.isNotBlank() }
+        val medalObj = uinfo?.optJSONObject("medal")
+        val legacyMedal = data.optJSONObject("medal_info")
+        val medal = if (medalObj != null) {
+            LiveRoomMedal(
+                name = medalObj.optString("name"),
+                level = medalObj.optInt("level"),
+                colorStart = medalObj.optString("v2_medal_color_start").takeIf(String::isNotBlank),
+                colorEnd = medalObj.optString("v2_medal_color_end").takeIf(String::isNotBlank),
+                colorBorder = medalObj.optString("v2_medal_color_border").takeIf(String::isNotBlank)
+            )
+        } else {
+            legacyMedal?.let {
+                LiveRoomMedal(
+                    name = it.optString("medal_name"),
+                    level = it.optInt("medal_level"),
+                    colorStart = it.optString("medal_color").takeIf(String::isNotBlank)
+                )
+            }
+        }?.takeIf { it.name.isNotBlank() || it.level > 0 }
+        return LiveRoomSuperChat(
+            id = scId,
+            price = data.optInt("price", 0).coerceAtLeast(0),
+            message = content,
+            user = user,
+            medal = medal,
+            backgroundColor = parseColorOrNull(data.optString("background_color")),
+            backgroundBottomColor = parseColorOrNull(data.optString("background_bottom_color")),
+            expireAtMs = SystemClock.elapsedRealtime() + durationSec * 1000L
+        )
+    }
+
+    private fun parseSuperChatDeleteIds(json: JSONObject): Set<Long>? {
+        if (json.optString("cmd").substringBefore(':') != CMD_SUPER_CHAT_DELETE) return null
+        val ids = json.optJSONObject("data")?.optJSONArray("ids") ?: return null
+        if (ids.length() == 0) return null
+        return buildSet {
+            for (i in 0 until ids.length()) {
+                val id = ids.optLong(i)
+                if (id > 0L) add(id)
+            }
+        }.takeIf { it.isNotEmpty() }
+    }
+
+    private fun mergeSuperChats(
+        current: List<LiveRoomSuperChat>,
+        incoming: LiveRoomSuperChat?,
+        deletedIds: Set<Long>?,
+        nowMs: Long
+    ): List<LiveRoomSuperChat> {
+        val merged = LinkedHashMap<Long, LiveRoomSuperChat>()
+        current.forEach { item ->
+            if (item.expireAtMs > nowMs && (deletedIds == null || item.id !in deletedIds)) {
+                merged[item.id] = item
+            }
+        }
+        if (incoming != null && incoming.expireAtMs > nowMs) {
+            merged[incoming.id] = incoming
+        }
+        // 只保留价值较高或最近的少量醒目留言，避免无限增长
+        return merged.values
+            .sortedBy { it.expireAtMs }
+            .takeLast(MAX_SUPER_CHAT_COUNT)
+    }
+
+    private fun parseColorOrNull(raw: String?): Int? {
+        val hex = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        return runCatching { android.graphics.Color.parseColor(hex) }.getOrNull()
     }
 
     private fun parsePanelPatch(
@@ -1030,7 +1242,12 @@ class LiveRoomMessageRepository @Inject constructor(
         const val IO_BUFFER_SIZE = 8 * 1024
         const val CMD_DANMU = "DANMU_MSG"
         const val CMD_DANMU_MIRROR = "DANMU_MSG_MIRROR"
+        const val CMD_SEND_GIFT = "SEND_GIFT"
+        const val CMD_GUARD_BUY = "GUARD_BUY"
+        const val CMD_SUPER_CHAT = "SUPER_CHAT_MESSAGE"
+        const val CMD_SUPER_CHAT_DELETE = "SUPER_CHAT_MESSAGE_DELETE"
         const val CMD_WATCHED_CHANGE = "WATCHED_CHANGE"
+        const val MAX_SUPER_CHAT_COUNT = 20
         const val CMD_ONLINE_RANK_COUNT = "ONLINE_RANK_COUNT"
         const val CMD_RANK_CHANGED = "RANK_CHANGED_V2"
         const val META_MODE_INFO_INDEX = 15
