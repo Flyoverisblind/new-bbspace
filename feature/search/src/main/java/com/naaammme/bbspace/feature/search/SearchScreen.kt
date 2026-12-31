@@ -21,6 +21,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -31,11 +32,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.naaammme.bbspace.core.designsystem.component.CollapsingTopBarScaffold
 import com.naaammme.bbspace.core.designsystem.component.FilledTabRow
 import com.naaammme.bbspace.core.designsystem.component.StateMessageCard
 import com.naaammme.bbspace.core.designsystem.component.VideoListCardSkeleton
+import com.naaammme.bbspace.core.model.LiveRoute
 import com.naaammme.bbspace.core.model.SearchFilter
 import com.naaammme.bbspace.core.model.SearchTime
 import com.naaammme.bbspace.core.model.SpaceRoute
@@ -51,14 +56,17 @@ fun SearchScreen(
     onBack: () -> Unit,
     onOpenSpace: (SpaceRoute) -> Unit,
     onOpenVideo: (VideoTarget) -> Unit,
+    onOpenLive: (LiveRoute) -> Unit = {},
     viewModel: SearchViewModel = hiltViewModel()
 ) {
     val authors by viewModel.authors.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
+    val liveAuthors by viewModel.liveAuthors.collectAsStateWithLifecycle()
     val histories by viewModel.histories.collectAsStateWithLifecycle()
     val historyOrder by viewModel.currentHistoryOrder.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val hasItems = authors.isNotEmpty() || videos.isNotEmpty()
     val itemCount = authors.size + videos.size
     val sortFilter = viewModel.filters.firstOrNull { it.key == SORT_KEY }
@@ -67,6 +75,25 @@ fun SearchScreen(
     val handleBack = {
         if (!viewModel.consumeBack()) {
             onBack()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val lifecycle = lifecycleOwner.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setSearchScreenActive(true)
+                Lifecycle.Event.ON_PAUSE -> viewModel.setSearchScreenActive(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            viewModel.setSearchScreenActive(true)
+        }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            viewModel.setSearchScreenActive(false)
         }
     }
 
@@ -209,9 +236,29 @@ fun SearchScreen(
                             key = { it.mid },
                             contentType = { "author" }
                         ) { author ->
+                            val liveInfo = liveAuthors[author.mid]?.takeIf { it.isLive }
+                            val liveRoomId = if (liveInfo != null) {
+                                liveInfo.roomId.takeIf { it > 0L } ?: author.roomId
+                            } else {
+                                0L
+                            }
                             SearchAuthorCard(
                                 author = author,
-                                onClick = { onOpenSpace(SpaceRoute(mid = author.mid, name = author.name)) }
+                                liveStatus = liveInfo,
+                                onClick = { onOpenSpace(SpaceRoute(mid = author.mid, name = author.name)) },
+                                onOpenLive = if (liveInfo != null && liveRoomId > 0L) {
+                                    {
+                                        onOpenLive(
+                                            LiveRoute(
+                                                roomId = liveRoomId,
+                                                title = liveInfo.title,
+                                                ownerName = author.name
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
                             )
                         }
 

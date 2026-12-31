@@ -6,7 +6,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.naaammme.bbspace.core.common.log.Logger
+import com.naaammme.bbspace.core.live.LiveUserStatusRepository
+import com.naaammme.bbspace.core.live.LiveUserStatusResult
 import com.naaammme.bbspace.core.search.SearchRepository
+import com.naaammme.bbspace.core.model.LiveStatus
+import com.naaammme.bbspace.core.model.LiveUserStatus
 import com.naaammme.bbspace.core.model.SearchFilter
 import com.naaammme.bbspace.core.model.SearchAuthor
 import com.naaammme.bbspace.core.model.SearchHistoryOrder
@@ -16,18 +20,25 @@ import com.naaammme.bbspace.core.model.SearchTime
 import com.naaammme.bbspace.core.model.SearchVideo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class SearchViewModel @Inject constructor(
-    private val repo: SearchRepository
+    private val repo: SearchRepository,
+    private val liveUserStatusRepository: LiveUserStatusRepository
 ) : ViewModel() {
 
     var input by mutableStateOf("")
@@ -63,6 +74,10 @@ class SearchViewModel @Inject constructor(
     private val _videos = MutableStateFlow<List<SearchVideo>>(emptyList())
     val videos = _videos.asStateFlow()
 
+    /** 当前正在直播的 UP 主：mid -> 直播状态（含房间号与标题） */
+    private val _liveAuthors = MutableStateFlow<Map<Long, LiveUserStatus>>(emptyMap())
+    val liveAuthors = _liveAuthors.asStateFlow()
+
     private val authorIds = hashSetOf<Long>()
     private val videoIds = hashSetOf<Pair<Long, Long>>()
 
@@ -81,12 +96,37 @@ class SearchViewModel @Inject constructor(
     private var next = ""
     private var sel by mutableStateOf<Map<String, Set<String>>>(emptyMap())
 
+    private var liveStatusEpoch = 0L
+    private var liveRefreshJob: Job? = null
+    private var livePollingJob: Job? = null
+    private val liveStatusMutex = Mutex()
+    private var screenActive = false
+
     fun selectedOf(key: String): Set<String> {
         return sel[key].orEmpty()
     }
 
     fun updateInput(value: String) {
         input = value
+    }
+
+    /**
+     * 搜索页前后台状态，仅在前台时轮询直播状态，回到前台立即刷新一次
+     */
+    fun setSearchScreenActive(active: Boolean) {
+        if (screenActive == active) return
+        screenActive = active
+        if (active) {
+            val currentAuthors = _authors.value
+            if (currentAuthors.isNotEmpty()) {
+                launchLiveStatusRefresh(currentAuthors, liveStatusEpoch)
+            }
+            startLiveStatusPolling()
+        } else {
+            liveRefreshJob?.cancel()
+            liveRefreshJob = null
+            stopLiveStatusPolling()
+        }
     }
 
     fun submitSearch(
@@ -187,6 +227,9 @@ class SearchViewModel @Inject constructor(
                 val newVideos = page.videos.filter { videoIds.add(it.aid to it.cid) }
                 _authors.value += newAuthors
                 _videos.value += newVideos
+                if (newAuthors.isNotEmpty()) {
+                    onLiveAuthorsAdded(newAuthors)
+                }
                 if (page.filters.isNotEmpty()) {
                     syncFilters(page.filters)
                 }
@@ -200,6 +243,7 @@ class SearchViewModel @Inject constructor(
     }
 
     private suspend fun search(query: String) {
+        resetLiveTracking()
         try {
             isLoading = true
             next = ""
@@ -213,14 +257,132 @@ class SearchViewModel @Inject constructor(
             input = page.keyword
             next = page.next
             syncFilters(page.filters)
-            _authors.value = page.authors.filter { authorIds.add(it.mid) }
+            val authors = page.authors.filter { authorIds.add(it.mid) }
+            _authors.value = authors
             _videos.value = page.videos.filter { videoIds.add(it.aid to it.cid) }
+            onLiveAuthorsReplaced(authors)
         } catch (e: Exception) {
             Logger.e(TAG, e) { "搜索失败" }
             errorMessage = e.message
         } finally {
             isLoading = false
         }
+    }
+
+    private fun resetLiveTracking() {
+        liveStatusEpoch += 1
+        liveRefreshJob?.cancel()
+        liveRefreshJob = null
+        stopLiveStatusPolling()
+        _liveAuthors.value = emptyMap()
+    }
+
+    private fun onLiveAuthorsReplaced(authors: List<SearchAuthor>) {
+        val epoch = liveStatusEpoch
+        _liveAuthors.value = authors
+            .mapNotNull { author -> author.liveHintState()?.let { author.mid to it } }
+            .toMap()
+        if (authors.isNotEmpty()) {
+            launchLiveStatusRefresh(authors, epoch)
+        }
+        startLiveStatusPolling()
+    }
+
+    private fun onLiveAuthorsAdded(newAuthors: List<SearchAuthor>) {
+        val epoch = liveStatusEpoch
+        val hints = newAuthors
+            .mapNotNull { author -> author.liveHintState()?.let { author.mid to it } }
+            .toMap()
+        if (hints.isNotEmpty()) {
+            _liveAuthors.update { it + hints }
+        }
+        launchLiveStatusRefresh(newAuthors, epoch)
+    }
+
+    private fun SearchAuthor.liveHintState(): LiveUserStatus? {
+        if (liveStatus != LiveStatus.Living) return null
+        return LiveUserStatus(
+            uid = mid,
+            roomId = roomId,
+            status = LiveStatus.Living
+        )
+    }
+
+    private fun launchLiveStatusRefresh(targets: List<SearchAuthor>, epoch: Long) {
+        if (targets.isEmpty()) return
+        liveRefreshJob?.cancel()
+        liveRefreshJob = viewModelScope.launch {
+            refreshLiveStatuses(targets, epoch)
+        }
+        startLiveStatusPolling()
+    }
+
+    /**
+     * 批量刷新给定 UP 主的直播状态
+     *
+     * - 请求失败的批次保留上一次已知状态，避免网络抖动导致直播标识闪烁或误清除
+     * - 接口成功但未返回的 uid 视为没有直播间（未开播）
+     * - 每次搜索/清空都会递增 epoch，旧的请求结果不会写回新搜索结果
+     */
+    private suspend fun refreshLiveStatuses(targets: List<SearchAuthor>, epoch: Long) {
+        val requested = targets.filter { it.mid > 0L }
+        if (requested.isEmpty()) return
+        val mids = requested.map { it.mid }.distinct()
+        val result: LiveUserStatusResult? = liveStatusMutex.withLock {
+            if (epoch != liveStatusEpoch) return@withLock null
+            try {
+                liveUserStatusRepository.fetchStatuses(mids)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.w(TAG) { "获取 UP 主直播状态失败: ${e.message}" }
+                null
+            }
+        }
+        if (result == null || epoch != liveStatusEpoch) return
+        val authorByMid = requested.associateBy { it.mid }
+        _liveAuthors.update { current ->
+            val next = current.toMutableMap()
+            mids.forEach { mid ->
+                if (mid in result.failedUids) return@forEach
+                val status = result.statuses[mid]
+                val author = authorByMid[mid]
+                if (status != null && status.isLive) {
+                    val resolvedRoomId = status.roomId.takeIf { it > 0L }
+                        ?: author?.roomId?.takeIf { it > 0L }
+                        ?: 0L
+                    next[mid] = LiveUserStatus(
+                        uid = mid,
+                        roomId = resolvedRoomId,
+                        status = LiveStatus.Living,
+                        title = status.title,
+                        online = status.online
+                    )
+                } else {
+                    next.remove(mid)
+                }
+            }
+            next
+        }
+    }
+
+    private fun startLiveStatusPolling() {
+        if (!screenActive) return
+        if (livePollingJob?.isActive == true) return
+        livePollingJob = viewModelScope.launch {
+            while (isActive && screenActive) {
+                delay(LIVE_STATUS_POLL_INTERVAL_MS)
+                if (isLoading || isLoadingMore) continue
+                val currentAuthors = _authors.value
+                if (currentAuthors.isEmpty()) continue
+                refreshLiveStatuses(currentAuthors, liveStatusEpoch)
+            }
+        }
+    }
+
+    private fun stopLiveStatusPolling() {
+        livePollingJob?.cancel()
+        livePollingJob = null
     }
 
     private fun buildReq(query: String, next: String): SearchReq {
@@ -278,6 +440,7 @@ class SearchViewModel @Inject constructor(
     }
 
     private fun clearSearchState() {
+        resetLiveTracking()
         keyword = ""
         next = ""
         order = SearchOrder.DEFAULT
@@ -296,5 +459,6 @@ class SearchViewModel @Inject constructor(
         const val SORT_KEY = "sort"
         const val SINCE_KEY = "since"
         const val CUSTOM_TIME = "custom"
+        const val LIVE_STATUS_POLL_INTERVAL_MS = 30_000L
     }
 }

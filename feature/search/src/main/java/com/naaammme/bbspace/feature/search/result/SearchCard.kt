@@ -1,6 +1,21 @@
 package com.naaammme.bbspace.feature.search.result
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,8 +26,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -22,6 +41,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,10 +52,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.naaammme.bbspace.core.designsystem.component.CoverImage
 import com.naaammme.bbspace.core.designsystem.component.rememberHighlightedTitle
+import com.naaammme.bbspace.core.model.LiveUserStatus
 import com.naaammme.bbspace.core.model.SearchAuthor
 import com.naaammme.bbspace.core.model.SearchFeedbackSec
 import com.naaammme.bbspace.core.designsystem.seamless.prepareVideoTransition
@@ -46,7 +72,9 @@ import com.naaammme.bbspace.core.model.SearchVideo
 @Composable
 fun SearchAuthorCard(
     author: SearchAuthor,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    liveStatus: LiveUserStatus? = null,
+    onOpenLive: (() -> Unit)? = null
 ) {
     Card(
         onClick = onClick,
@@ -63,11 +91,10 @@ fun SearchAuthorCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CoverImage(
-                url = author.avatar,
-                contentDescription = author.name,
-                modifier = Modifier.size(64.dp),
-                shape = MaterialTheme.shapes.large
+            LiveAuthorAvatar(
+                author = author,
+                liveStatus = liveStatus,
+                onOpenLive = onOpenLive
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -96,6 +123,144 @@ fun SearchAuthorCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveAuthorAvatar(
+    author: SearchAuthor,
+    liveStatus: LiveUserStatus?,
+    onOpenLive: (() -> Unit)?
+) {
+    val isLive = liveStatus?.isLive == true
+    val liveColor = MaterialTheme.colorScheme.primary
+    val onLiveColor = MaterialTheme.colorScheme.onPrimary
+    val ringShape = MaterialTheme.shapes.large
+
+    // 仅直播中才创建无限动画，非直播状态下没有额外动画开销
+    val pulse = if (isLive) {
+        val transition = rememberInfiniteTransition(label = "live_avatar_pulse")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "live_avatar_pulse_value"
+        )
+        value
+    } else {
+        0f
+    }
+    val ringProgress by animateFloatAsState(
+        targetValue = if (isLive) 1f else 0f,
+        animationSpec = tween(durationMillis = 260),
+        label = "live_ring_progress"
+    )
+    val avatarInset by animateDpAsState(
+        targetValue = if (isLive) 3.dp else 0.dp,
+        animationSpec = tween(durationMillis = 260),
+        label = "live_avatar_inset"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(64.dp)
+            .then(
+                if (isLive && onOpenLive != null) {
+                    Modifier.clickable(onClick = onOpenLive)
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (ringProgress > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val scale = 1f + 0.035f * pulse * ringProgress
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = ringProgress
+                    }
+                    .border(
+                        width = 2.dp,
+                        color = liveColor.copy(alpha = 0.55f + 0.45f * pulse),
+                        shape = ringShape
+                    )
+            )
+        }
+        CoverImage(
+            url = author.avatar,
+            contentDescription = author.name,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(avatarInset),
+            shape = ringShape
+        )
+        AnimatedVisibility(
+            visible = isLive,
+            enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.82f, animationSpec = tween(220)),
+            exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.85f, animationSpec = tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .offset(y = 4.dp)
+                .wrapContentWidth(align = Alignment.CenterHorizontally, unbounded = true)
+        ) {
+            LiveBadgePill(
+                color = liveColor,
+                contentColor = onLiveColor,
+                pulse = pulse
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveBadgePill(
+    color: Color,
+    contentColor: Color,
+    pulse: Float
+) {
+    Surface(
+        color = color,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surfaceContainerLow),
+        shadowElevation = 1.dp,
+        modifier = Modifier.clearAndSetSemantics { contentDescription = "当前在直播" }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(4.dp)
+                    .graphicsLayer {
+                        alpha = 0.45f + 0.55f * pulse
+                        val dotScale = 0.8f + 0.35f * pulse
+                        scaleX = dotScale
+                        scaleY = dotScale
+                    }
+                    .background(contentColor, CircleShape)
+            )
+            Text(
+                text = "当前在直播",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

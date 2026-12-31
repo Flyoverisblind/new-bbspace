@@ -220,8 +220,8 @@ private fun LiveMessageCard(
                 )
             }
 
-            Text(
-                text = message.content,
+            LiveMessageContent(
+                message = message,
                 style = MaterialTheme.typography.bodyMedium
             )
         }

@@ -12,6 +12,7 @@ import com.bapis.bilibili.polymer.app.search.v1.SearchAllRequest
 import com.bapis.bilibili.polymer.app.search.v1.SearchAllResponse
 import com.bapis.bilibili.polymer.app.search.v1.Sort
 import com.naaammme.bbspace.core.common.media.httpsImageUrl
+import com.naaammme.bbspace.core.model.LiveStatus
 import com.naaammme.bbspace.core.model.SearchFeedbackItem as SearchFdItem
 import com.naaammme.bbspace.core.model.SearchFeedbackSec
 import com.naaammme.bbspace.core.model.SearchFilter
@@ -149,21 +150,82 @@ class SearchRepository @Inject constructor(
     }
 
     private fun mapAuthor(item: Item): SearchAuthor? {
-        if (item.cardItemCase != Item.CardItemCase.AUTHOR_NEW) return null
+        return when (item.cardItemCase) {
+            Item.CardItemCase.AUTHOR_NEW -> mapAuthorNew(item)
+            Item.CardItemCase.AUTHOR -> mapUpper(item)
+            else -> null
+        }
+    }
+
+    private fun mapAuthorNew(item: Item): SearchAuthor? {
         val author = item.authorNew
-        val mid = author.mid.takeIf { it > 0L }
-            ?: item.param.toLongOrNull()
-            ?: return null
-        val name = author.title.ifBlank { return null }
+        val mid = resolveAuthorMid(item, author.mid) ?: return null
+        val name = cleanAuthorName(author.title).ifBlank { return null }
+        val liveStatus = when {
+            author.liveStatus == 1 || author.isInlineLive == 1 -> LiveStatus.Living
+            else -> LiveStatus.from(author.liveStatus)
+        }
+        val roomId = author.roomid.takeIf { it > 0L }
+            ?: parseRoomIdFromLink(author.liveLink)
         return SearchAuthor(
             mid = mid,
-            name = name.replace("<em class=\"keyword\">", "").replace("</em>", ""),
+            name = name,
             avatar = author.cover.httpsImageUrl().takeIf(String::isNotBlank),
             sign = author.sign.takeIf(String::isNotBlank),
             fansText = author.fans.toString(),
             archivesText = author.archives.toString(),
-            level = author.level
+            level = author.level,
+            liveStatus = liveStatus,
+            roomId = roomId
         )
+    }
+
+    private fun mapUpper(item: Item): SearchAuthor? {
+        val author = item.author
+        val mid = resolveAuthorMid(item, 0L) ?: return null
+        val name = cleanAuthorName(author.title).ifBlank { return null }
+        val roomId = author.roomid.toLong().takeIf { it > 0L }
+            ?: parseRoomIdFromLink(author.liveLink)
+        return SearchAuthor(
+            mid = mid,
+            name = name,
+            avatar = author.cover.httpsImageUrl().takeIf(String::isNotBlank),
+            sign = author.sign.takeIf(String::isNotBlank),
+            fansText = author.fans.toString(),
+            archivesText = author.archives.toString(),
+            level = author.level,
+            liveStatus = LiveStatus.from(author.liveStatus),
+            roomId = roomId
+        )
+    }
+
+    private fun resolveAuthorMid(item: Item, protoMid: Long): Long? {
+        return protoMid.takeIf { it > 0L }
+            ?: item.param.trim().toLongOrNull()?.takeIf { it > 0L }
+            ?: AUTHOR_URI_REGEX.find(item.uri)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toLongOrNull()
+                ?.takeIf { it > 0L }
+    }
+
+    private fun cleanAuthorName(raw: String): String {
+        return raw.replace(HTML_TAG_REGEX, "").trim()
+    }
+
+    private fun parseRoomIdFromLink(link: String): Long {
+        if (link.isBlank()) return 0L
+        return LIVE_LINK_ROOM_REGEX.find(link)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+            ?: ROOM_QUERY_REGEX.find(link)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toLongOrNull()
+                ?.takeIf { it > 0L }
+            ?: 0L
     }
 
     private fun mapFeedbackSec(sec: FeedbackSection): SearchFeedbackSec? {
@@ -233,7 +295,10 @@ class SearchRepository @Inject constructor(
         const val DEFAULT_SUB = "default"
         const val CATEGORY_KEY = "category"
         const val DURATION_KEY = "duration"
-
+        val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+        val AUTHOR_URI_REGEX = Regex("""/author/(\d+)""")
+        val LIVE_LINK_ROOM_REGEX = Regex("""live\.bilibili\.com/(\d+)""")
+        val ROOM_QUERY_REGEX = Regex("""[?&]room_id=(\d+)""")
     }
 }
 

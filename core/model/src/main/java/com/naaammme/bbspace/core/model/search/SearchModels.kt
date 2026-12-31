@@ -49,8 +49,15 @@ data class SearchAuthor(
     val sign: String?,
     val fansText: String,
     val archivesText: String,
-    val level: Int
-)
+    val level: Int,
+    /** 搜索接口返回的直播状态，仅作为首屏快速展示的提示，后续以直播状态接口结果为准 */
+    val liveStatus: LiveStatus = LiveStatus.Offline,
+    /** UP 主直播间房间号，0 表示未知 */
+    val roomId: Long = 0L
+) {
+    val isLive: Boolean
+        get() = liveStatus == LiveStatus.Living
+}
 
 @Immutable
 data class SearchFeedbackSec(

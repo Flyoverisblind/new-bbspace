@@ -10,10 +10,12 @@ private const val AVATAR_IMAGE_SUFFIX = "@120w_120h_85q_!widget-layer-avatar.web
 private const val COVER_IMAGE_SUFFIX = "@575w_360h_1e_1c_85q.webp"
 
 fun String.httpsImageUrl(): String {
+    val url = trim()
     return when {
-        startsWith("https://") -> this
-        startsWith("http://") -> "https://${removePrefix("http://")}"
-        else -> this
+        url.startsWith("https://") -> url
+        url.startsWith("http://") -> "https://${url.removePrefix("http://")}"
+        url.startsWith("//") -> "https:$url"
+        else -> url
     }
 }
 

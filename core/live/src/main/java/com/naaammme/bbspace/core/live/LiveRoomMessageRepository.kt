@@ -4,8 +4,10 @@ import android.os.SystemClock
 import com.naaammme.bbspace.core.common.AuthProvider
 import com.naaammme.bbspace.core.common.BiliConstants
 import com.naaammme.bbspace.core.common.log.Logger
+import com.naaammme.bbspace.core.common.media.httpsImageUrl
 import com.naaammme.bbspace.core.auth.AuthRepository
 import com.naaammme.bbspace.core.published.PublishedRecordRepository
+import com.naaammme.bbspace.core.model.LiveRoomEmote
 import com.naaammme.bbspace.core.model.LiveRoomMedal
 import com.naaammme.bbspace.core.model.LiveRoomMessage
 import com.naaammme.bbspace.core.model.LiveRoomPanelState
@@ -456,9 +458,19 @@ class LiveRoomMessageRepository @Inject constructor(
         if (cmd != CMD_DANMU && cmd != CMD_DANMU_MIRROR) return null
         val info = json.optJSONArray("info") ?: return null
         val meta = info.optJSONArray(0)
-        val content = info.optString(1).takeIf(String::isNotBlank) ?: return null
-        val extObj = meta?.optJSONObject(15)
-        val extra = extObj?.optString("extra")
+        val rawContent = info.optString(1)
+        val extObj = optJsonObjectCompat(meta, META_MODE_INFO_INDEX)
+        val extra = when (val rawExtra = extObj?.opt("extra")) {
+            is String -> rawExtra.takeIf(String::isNotBlank)
+            is JSONObject -> rawExtra.toString()
+            else -> null
+        }
+        val extraObj = parseJsonTextOrNull(extra)
+        val emote = parseMessageEmote(meta, extraObj)
+        val emotes = parseInlineEmotes(extraObj)
+        val content = rawContent.ifBlank {
+            if (emote != null) DEFAULT_EMOTE_TEXT else return null
+        }
         val userObj = extObj?.optJSONObject("user")
         val baseObj = userObj?.optJSONObject("base")
         val medalObj = userObj?.optJSONObject("medal")
@@ -496,8 +508,117 @@ class LiveRoomMessageRepository @Inject constructor(
             isMirror = cmd == CMD_DANMU_MIRROR,
             isAck = json.optBoolean("p_is_ack"),
             msgType = json.optInt("p_msg_type").takeIf { it > 0 || json.has("p_msg_type") },
-            extra = extra?.takeIf(String::isNotBlank)
+            extra = extra?.takeIf(String::isNotBlank),
+            emote = emote,
+            emotes = emotes
         )
+    }
+
+    /**
+     * 解析整条表情弹幕（表情包大图）
+     *
+     * 规范位置为 info[0][13]，部分抓包版本位于 info[0][12]，两处都兼容；
+     * 只要 emoticon_unique 非空且存在图片地址就认定为表情弹幕。
+     */
+    private fun parseMessageEmote(
+        meta: JSONArray?,
+        extraObj: JSONObject?
+    ): LiveRoomEmote? {
+        if (meta != null) {
+            for (index in EMOTE_META_INDICES) {
+                val obj = optJsonObjectCompat(meta, index) ?: continue
+                val unique = obj.optNonBlankString("emoticon_unique") ?: continue
+                val url = normalizeEmoteUrl(obj.optString("url"))
+                if (url.isEmpty()) continue
+                return LiveRoomEmote(
+                    url = url,
+                    unique = unique,
+                    width = obj.optInt("width", 0).coerceAtLeast(0),
+                    height = obj.optInt("height", 0).coerceAtLeast(0),
+                    isDynamic = obj.optInt("is_dynamic", 0) == 1 ||
+                        obj.optBoolean("is_dynamic", false)
+                )
+            }
+        }
+        // 兜底：个别弹幕只在 extra 中保留了表情标识与图片地址
+        val extraUnique = extraObj?.optNonBlankString("emoticon_unique") ?: return null
+        val extraUrl = normalizeEmoteUrl(
+            extraObj.optNonBlankString("url").orEmpty()
+                .ifBlank { extraObj.optNonBlankString("emote_url").orEmpty() }
+        )
+        if (extraUrl.isEmpty()) return null
+        return LiveRoomEmote(
+            url = extraUrl,
+            unique = extraUnique,
+            width = extraObj.optInt("width", 0).coerceAtLeast(0),
+            height = extraObj.optInt("height", 0).coerceAtLeast(0),
+            isDynamic = extraObj.optInt("is_dynamic", 0) == 1 ||
+                extraObj.optBoolean("is_dynamic", false)
+        )
+    }
+
+    /**
+     * 解析 extra.emots 中的行内表情映射：token -> 表情图片信息
+     */
+    private fun parseInlineEmotes(extraObj: JSONObject?): List<LiveRoomEmote> {
+        val emots = extraObj?.optJSONObject("emots") ?: return emptyList()
+        val keys = emots.keys()
+        val result = mutableListOf<LiveRoomEmote>()
+        while (keys.hasNext()) {
+            val token = keys.next()
+            if (token.isBlank()) continue
+            val obj = when (val raw = emots.opt(token)) {
+                is JSONObject -> raw
+                is String -> parseJsonTextOrNull(raw)
+                else -> null
+            } ?: continue
+            val url = normalizeEmoteUrl(obj.optString("url"))
+            if (url.isEmpty()) continue
+            val unique = obj.optNonBlankString("emoticon_unique")
+                ?: obj.optNonBlankString("emotion_unique")
+                ?: ""
+            result += LiveRoomEmote(
+                url = url,
+                token = token,
+                unique = unique,
+                width = obj.optInt("width", 0).coerceAtLeast(0),
+                height = obj.optInt("height", 0).coerceAtLeast(0),
+                isDynamic = obj.optInt("is_dynamic", 0) == 1 ||
+                    obj.optBoolean("is_dynamic", false)
+            )
+        }
+        // 长 token 优先匹配，避免短 token 抢先命中
+        return result.sortedByDescending { it.token.length }
+    }
+
+    private fun optJsonObjectCompat(array: JSONArray?, index: Int): JSONObject? {
+        if (array == null || index < 0 || index >= array.length()) return null
+        return when (val raw = array.opt(index)) {
+            is JSONObject -> raw
+            is String -> parseJsonTextOrNull(raw)
+            else -> null
+        }
+    }
+
+    private fun parseJsonTextOrNull(raw: String?): JSONObject? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty() || text == "null") return null
+        return runCatching { JSONObject(text) }.getOrNull()
+    }
+
+    private fun normalizeEmoteUrl(raw: String): String {
+        val url = raw.trim()
+        if (url.isEmpty()) return ""
+        val normalized = url.httpsImageUrl()
+        return normalized.takeIf {
+            it.startsWith("https://", ignoreCase = true) ||
+                it.startsWith("http://", ignoreCase = true)
+        }.orEmpty()
+    }
+
+    private fun JSONObject.optNonBlankString(key: String): String? {
+        val value = optString(key, "").trim()
+        return value.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
     }
 
     private fun parsePanelPatch(
@@ -912,6 +1033,9 @@ class LiveRoomMessageRepository @Inject constructor(
         const val CMD_WATCHED_CHANGE = "WATCHED_CHANGE"
         const val CMD_ONLINE_RANK_COUNT = "ONLINE_RANK_COUNT"
         const val CMD_RANK_CHANGED = "RANK_CHANGED_V2"
+        const val META_MODE_INFO_INDEX = 15
+        const val DEFAULT_EMOTE_TEXT = "表情"
+        val EMOTE_META_INDICES = intArrayOf(13, 12)
         val EMPTY_BYTES = ByteArray(0)
     }
 }
