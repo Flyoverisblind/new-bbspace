@@ -56,10 +56,25 @@ data class ImConversationPage(
 object ImMsgType {
     const val TEXT = 1
     const val IMAGE = 2
+    const val CUSTOM_FACE = 6
     const val NOTICE = 10
     const val SYSTEM_NOTICE = 18
     val SHARE_TYPES = setOf(4, 7, 11, 12, 13, 14, 15)
 }
+
+/**
+ * 私信消息里的表情定义（由会话消息接口的 e_infos 下发）
+ *
+ * @param text 表情触发词，如 "[微笑]"
+ * @param url 表情图片地址（优先动图）
+ * @param size 表情相对字号倍率，1 为默认大小
+ */
+@Immutable
+data class ImEmote(
+    val text: String,
+    val url: String,
+    val size: Int = 1
+)
 
 data class ImMessage(
     val key: Long,
@@ -81,7 +96,9 @@ data class ImMessage(
     val noticeText: String? = null,
     val noticeActionText: String? = null,
     val noticeCoverUrl: String? = null,
-    val noticeDetailText: String? = null
+    val noticeDetailText: String? = null,
+    /** 会话内可用的表情定义，用于把文案里的 "[表情]" 渲染为图片 */
+    val emotes: List<ImEmote> = emptyList()
 )
 
 enum class MsgFeedFilter(val index: Int) {

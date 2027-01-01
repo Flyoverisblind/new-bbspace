@@ -37,6 +37,7 @@ import com.naaammme.bbspace.core.model.im.MsgFeedPage
 import com.naaammme.bbspace.core.common.AuthProvider
 import com.naaammme.bbspace.core.common.media.httpsImageUrlOrNull
 import com.naaammme.bbspace.core.model.ImConversationPage
+import com.naaammme.bbspace.core.model.ImEmote
 import com.naaammme.bbspace.core.model.ImMessage
 import com.naaammme.bbspace.core.model.ImPage
 import com.naaammme.bbspace.core.model.ImPaginationOffset
@@ -54,6 +55,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Random
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 @Singleton
 class ImRepository @Inject constructor(
@@ -61,6 +63,9 @@ class ImRepository @Inject constructor(
     private val grpcClient: BiliGrpcClient,
     private val authProvider: AuthProvider
 ) {
+
+    /** 会话消息接口下发的表情定义缓存：token -> 表情，发送消息时同样可复用 */
+    private val emoteCache = ConcurrentHashMap<String, ImEmote>()
 
     suspend fun fetchSessions(
         tab: ImSessionTab = ImSessionTab.DEFAULT,
@@ -341,7 +346,7 @@ class ImRepository @Inject constructor(
         )
     }
 
-    private fun mapMessage(msg: Msg): ImMessage {
+    private fun mapMessage(msg: Msg, emotes: List<ImEmote>): ImMessage {
         val senderUid = msg.senderUid
         val receiverId = if (msg.receiverType == CONVERSATION_TYPE_SINGLE && senderUid != authProvider.mid) {
             senderUid
@@ -369,7 +374,8 @@ class ImRepository @Inject constructor(
             noticeText = content.noticeText,
             noticeActionText = content.noticeActionText,
             noticeCoverUrl = content.noticeCoverUrl,
-            noticeDetailText = content.noticeDetailText
+            noticeDetailText = content.noticeDetailText,
+            emotes = emotes
         )
     }
 
@@ -377,7 +383,8 @@ class ImRepository @Inject constructor(
         if (content.isBlank()) return ImMessageContent("")
         return when (msgType) {
             ImMsgType.TEXT -> ImMessageContent(JSONObject(content).optString("content"))
-            ImMsgType.IMAGE -> content.readImageContent()
+            ImMsgType.IMAGE,
+            ImMsgType.CUSTOM_FACE -> content.readImageContent()
             in ImMsgType.SHARE_TYPES -> content.readVideoCardContent()
             ImMsgType.NOTICE,
             ImMsgType.SYSTEM_NOTICE -> content.readNoticeContent()
@@ -386,10 +393,10 @@ class ImRepository @Inject constructor(
     }
 
     private fun String.readImageContent(): ImMessageContent {
-        val obj = JSONObject(this)
+        val obj = runCatching { JSONObject(this) }.getOrNull() ?: return ImMessageContent("")
         return ImMessageContent(
             text = "",
-            imageUrl = obj.optString("url").takeIf(String::isNotBlank),
+            imageUrl = obj.optString("url").takeIf(String::isNotBlank)?.httpsImageUrlOrNull(),
             imageWidth = obj.optInt("width"),
             imageHeight = obj.optInt("height")
         )
@@ -494,9 +501,26 @@ class ImRepository @Inject constructor(
     )
 
     private fun RspSessionMsg.toMessages(): List<ImMessage> {
+        cacheEmotes()
+        val emotes = emoteCache.values.toList()
         return messagesList
             .filterNot { it.msgType == RECALL_MSG_TYPE && it.msgStatus != RECALL_MSG_STATUS }
-            .map(::mapMessage)
+            .map { mapMessage(it, emotes) }
+    }
+
+    /**
+     * 缓存会话消息附带的 e_infos 表情定义（text -> 图片地址），
+     * 表情 URL 统一转为 HTTPS，优先使用动图地址
+     */
+    private fun RspSessionMsg.cacheEmotes() {
+        if (eInfosList.isEmpty()) return
+        eInfosList.forEach { info ->
+            val text = info.text.trim()
+            if (text.isEmpty()) return@forEach
+            val rawUrl = info.gifUrl.takeIf(String::isNotBlank) ?: info.url
+            val url = rawUrl.httpsImageUrlOrNull() ?: return@forEach
+            emoteCache[text] = ImEmote(text = text, url = url, size = info.size)
+        }
     }
 
     private fun RspSessionMsg.toConversationPage(): ImConversationPage {
@@ -520,7 +544,8 @@ class ImRepository @Inject constructor(
             content = fallbackText,
             timestampSec = System.currentTimeMillis() / 1000L,
             isSelf = true,
-            isRecalled = false
+            isRecalled = false,
+            emotes = emoteCache.values.toList()
         )
     }
 

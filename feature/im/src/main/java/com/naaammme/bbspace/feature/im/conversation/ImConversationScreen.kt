@@ -32,11 +32,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -412,28 +409,16 @@ private fun MessageContent(
                     color = surfaceColor,
                     shape = MaterialTheme.shapes.medium
                 ) {
-                    val timeFontSize = MaterialTheme.typography.labelSmall.fontSize
-                    val text = remember(item.displayText, item.timeText, timeColor, timeFontSize) {
-                        buildAnnotatedString {
-                            append(item.displayText)
-                            append(" ")
-                            withStyle(
-                                SpanStyle(
-                                    color = timeColor,
-                                    fontSize = timeFontSize
-                                )
-                            ) {
-                                append(item.timeText)
-                            }
-                        }
-                    }
-                    Text(
-                        text = text,
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .copyTextOnLongPress(item.displayText, "消息"),
+                    ImMessageText(
+                        text = item.displayText,
+                        emotes = message.emotes,
+                        timeText = item.timeText,
+                        timeColor = timeColor,
+                        timeFontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = bodyColor,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = bodyColor
+                        copyText = item.displayText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
                 RecallFlag(message.isRecalled)
@@ -530,6 +515,7 @@ private fun ImMessage.displayText(): String {
     content.takeIf(String::isNotBlank)?.let { return it }
     return when (msgType) {
         ImMsgType.IMAGE -> "[图片]"
+        ImMsgType.CUSTOM_FACE -> "[表情]"
         in ImMsgType.SHARE_TYPES -> "[分享]"
         else -> "[暂不支持的消息类型 $msgType]"
     }
