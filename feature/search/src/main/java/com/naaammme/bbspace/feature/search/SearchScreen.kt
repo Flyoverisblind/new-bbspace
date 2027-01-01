@@ -1,7 +1,12 @@
 package com.naaammme.bbspace.feature.search
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,6 +25,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,6 +47,8 @@ import com.naaammme.bbspace.core.designsystem.component.CollapsingTopBarScaffold
 import com.naaammme.bbspace.core.designsystem.component.FilledTabRow
 import com.naaammme.bbspace.core.designsystem.component.StateMessageCard
 import com.naaammme.bbspace.core.designsystem.component.VideoListCardSkeleton
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.model.LiveRoute
 import com.naaammme.bbspace.core.model.SearchFilter
 import com.naaammme.bbspace.core.model.SearchTime
@@ -72,6 +81,14 @@ fun SearchScreen(
     val sortFilter = viewModel.filters.firstOrNull { it.key == SORT_KEY }
     val filters = viewModel.filters.filterNot { it.key == SORT_KEY }
     val hasActiveExtraFilter = filters.any { viewModel.selectedOf(it.key).isNotEmpty() } || viewModel.time.isActive
+    val animations = LocalAnimations.current
+    val contentState = when {
+        hasItems -> SearchContentState.RESULTS
+        viewModel.isLoading && viewModel.errorMessage == null -> SearchContentState.LOADING
+        viewModel.errorMessage != null -> SearchContentState.ERROR
+        viewModel.keyword.isBlank() -> SearchContentState.HISTORY
+        else -> SearchContentState.EMPTY
+    }
     val handleBack = {
         if (!viewModel.consumeBack()) {
             onBack()
@@ -188,11 +205,30 @@ fun SearchScreen(
                 }
             }
 
-            when {
-                viewModel.isLoading && !hasItems -> SearchLoadingList()
+            AnimatedVisibility(
+                visible = viewModel.isLiveSearching || (viewModel.isLoading && hasItems),
+                enter = fadeIn(animations.standardEase(animations.short)),
+                exit = fadeOut(animations.standardEase(animations.medium))
+            ) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .height(2.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                )
+            }
 
-                viewModel.errorMessage != null && !hasItems -> {
-                    StateMessageCard(
+            Crossfade(
+                targetState = contentState,
+                animationSpec = animations.standardEase(animations.medium),
+                label = "search_content"
+            ) { state ->
+                when (state) {
+                    SearchContentState.LOADING -> SearchLoadingList()
+
+                    SearchContentState.ERROR -> StateMessageCard(
                         text = viewModel.errorMessage.orEmpty().ifBlank { "搜索失败" },
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         isError = true,
@@ -202,95 +238,99 @@ fun SearchScreen(
                             viewModel.submitSearch(recordHistory = false)
                         }
                     )
-                }
 
-                viewModel.keyword.isBlank() -> {
-                    if (histories.isNotEmpty()) {
-                        SearchHistoryPanel(
-                            histories = histories,
-                            order = historyOrder,
-                            onToggleOrder = viewModel::toggleHistoryOrder,
-                            onSearch = { keyword ->
-                                keyboard?.hide()
-                                viewModel.submitSearch(keyword)
-                            },
-                            onDelete = viewModel::deleteHistory
-                        )
+                    SearchContentState.HISTORY -> {
+                        if (histories.isNotEmpty()) {
+                            SearchHistoryPanel(
+                                histories = histories,
+                                order = historyOrder,
+                                onToggleOrder = viewModel::toggleHistoryOrder,
+                                onSearch = { keyword ->
+                                    keyboard?.hide()
+                                    viewModel.submitSearch(keyword)
+                                },
+                                onDelete = viewModel::deleteHistory
+                            )
+                        }
                     }
-                }
 
-                !hasItems -> StateMessageCard(
-                    text = "没有找到结果",
-                    modifier = Modifier.fillMaxSize().padding(16.dp)
-                )
+                    SearchContentState.EMPTY -> StateMessageCard(
+                        text = "没有找到结果",
+                        modifier = Modifier.fillMaxSize().padding(16.dp)
+                    )
 
-                else -> {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(
-                            items = authors,
-                            key = { it.mid },
-                            contentType = { "author" }
-                        ) { author ->
-                            val liveInfo = liveAuthors[author.mid]?.takeIf { it.isLive }
-                            val liveRoomId = if (liveInfo != null) {
-                                liveInfo.roomId.takeIf { it > 0L } ?: author.roomId
-                            } else {
-                                0L
-                            }
-                            SearchAuthorCard(
-                                author = author,
-                                liveStatus = liveInfo,
-                                onClick = { onOpenSpace(SpaceRoute(mid = author.mid, name = author.name)) },
-                                onOpenLive = if (liveInfo != null && liveRoomId > 0L) {
-                                    {
-                                        onOpenLive(
-                                            LiveRoute(
-                                                roomId = liveRoomId,
-                                                title = liveInfo.title,
-                                                ownerName = author.name
-                                            )
-                                        )
-                                    }
-                                } else {
-                                    null
-                                }
-                            )
-                        }
-
-                        items(
-                            items = videos,
-                            key = { "${it.aid}_${it.cid}" },
-                            contentType = { "video" }
-                        ) { video ->
-                            SearchCard(
-                                video = video,
-                                onClick = { onOpenVideo(video.target) }
-                            )
-                        }
-
-                        if (viewModel.isLoadingMore) {
+                    SearchContentState.RESULTS -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             items(
-                                count = LOAD_MORE_SKELETON_COUNT,
-                                key = { index -> "loading_$index" },
-                                contentType = { "skeleton" }
-                            ) {
-                                VideoListCardSkeleton()
+                                items = authors,
+                                key = { it.mid },
+                                contentType = { "author" }
+                            ) { author ->
+                                val liveInfo = liveAuthors[author.mid]?.takeIf { it.isLive }
+                                val liveRoomId = if (liveInfo != null) {
+                                    liveInfo.roomId.takeIf { it > 0L } ?: author.roomId
+                                } else {
+                                    0L
+                                }
+                                Box(modifier = Modifier.animateItem()) {
+                                    SearchAuthorCard(
+                                        author = author,
+                                        liveStatus = liveInfo,
+                                        onClick = { onOpenSpace(SpaceRoute(mid = author.mid, name = author.name)) },
+                                        onOpenLive = if (liveInfo != null && liveRoomId > 0L) {
+                                            {
+                                                onOpenLive(
+                                                    LiveRoute(
+                                                        roomId = liveRoomId,
+                                                        title = liveInfo.title,
+                                                        ownerName = author.name
+                                                    )
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                }
                             }
-                        }
 
-                        if (viewModel.errorMessage != null && itemCount > 0) {
-                            item {
-                                StateMessageCard(
-                                    text = viewModel.errorMessage.orEmpty().ifBlank { "搜索失败" },
-                                    isError = true,
-                                    actionText = "重试",
-                                    onAction = viewModel::loadMore
-                                )
+                            items(
+                                items = videos,
+                                key = { "${it.aid}_${it.cid}" },
+                                contentType = { "video" }
+                            ) { video ->
+                                Box(modifier = Modifier.animateItem()) {
+                                    SearchCard(
+                                        video = video,
+                                        onClick = { onOpenVideo(video.target) }
+                                    )
+                                }
+                            }
+
+                            if (viewModel.isLoadingMore) {
+                                items(
+                                    count = LOAD_MORE_SKELETON_COUNT,
+                                    key = { index -> "loading_$index" },
+                                    contentType = { "skeleton" }
+                                ) {
+                                    VideoListCardSkeleton()
+                                }
+                            }
+
+                            if (viewModel.errorMessage != null && itemCount > 0) {
+                                item {
+                                    StateMessageCard(
+                                        text = viewModel.errorMessage.orEmpty().ifBlank { "搜索失败" },
+                                        isError = true,
+                                        actionText = "重试",
+                                        onAction = viewModel::loadMore
+                                    )
+                                }
                             }
                         }
                     }
@@ -298,6 +338,14 @@ fun SearchScreen(
             }
         }
     }
+}
+
+private enum class SearchContentState {
+    LOADING,
+    ERROR,
+    HISTORY,
+    EMPTY,
+    RESULTS
 }
 
 @Composable

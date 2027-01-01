@@ -27,6 +27,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.naaammme.bbspace.core.model.MsgFeedFilter
 import com.naaammme.bbspace.core.designsystem.component.FilledTabRow
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.emphasizedEase
 import com.naaammme.bbspace.core.model.PublishedRecord
 import com.naaammme.bbspace.core.model.LiveRoute
 import com.naaammme.bbspace.core.model.SpaceRoute
@@ -44,6 +46,7 @@ fun MsgFeedScreen(
     vm: MsgFeedViewModel = hiltViewModel()
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    val animations = LocalAnimations.current
     var detailRecord by remember { mutableStateOf<PublishedRecord?>(null) }
 
     BackHandler(enabled = detailRecord != null) {
@@ -90,8 +93,8 @@ fun MsgFeedScreen(
 
         AnimatedVisibility(
             visible = detailRecord != null,
-            enter = slideInHorizontally { it },
-            exit = slideOutHorizontally { it }
+            enter = slideInHorizontally(animations.emphasizedEase(animations.long)) { it },
+            exit = slideOutHorizontally(animations.emphasizedEase(animations.medium)) { it }
         ) {
             CommentPanel(
                 subject = null,

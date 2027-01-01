@@ -2,6 +2,7 @@ package com.naaammme.bbspace.feature.space.dynamic
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -61,12 +62,14 @@ internal fun LazyListScope.spaceDynamicSection(
                 key = { it.id },
                 contentType = { "dynamic" }
             ) { item ->
-                SpaceDynamicCard(
-                    item = item,
-                    onOpenDynamic = onOpenDynamic,
-                    onOpenLive = onOpenLive,
-                    onOpenVideo = onOpenVideo
-                )
+                Box(modifier = Modifier.animateItem()) {
+                    SpaceDynamicCard(
+                        item = item,
+                        onOpenDynamic = onOpenDynamic,
+                        onOpenLive = onOpenLive,
+                        onOpenVideo = onOpenVideo
+                    )
+                }
             }
         }
     }

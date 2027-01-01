@@ -65,6 +65,10 @@ class SearchViewModel @Inject constructor(
     var errorMessage by mutableStateOf<String?>(null)
         private set
 
+    /** 输入关键词后的实时搜索是否进行中（保留旧结果，仅展示细进度条，避免列表闪烁） */
+    var isLiveSearching by mutableStateOf(false)
+        private set
+
     val canLoadMore: Boolean
         get() = next.isNotBlank()
 
@@ -102,12 +106,34 @@ class SearchViewModel @Inject constructor(
     private val liveStatusMutex = Mutex()
     private var screenActive = false
 
+    /** 搜索请求版本号：递增后旧请求的结果会被丢弃，避免覆盖最新输入的结果 */
+    private var searchEpoch = 0L
+    private var liveSearchJob: Job? = null
+
     fun selectedOf(key: String): Set<String> {
         return sel[key].orEmpty()
     }
 
     fun updateInput(value: String) {
+        if (value == input) return
         input = value
+        val query = value.trim()
+        liveSearchJob?.cancel()
+        liveSearchJob = null
+        if (query.isEmpty()) {
+            isLiveSearching = false
+            if (
+                keyword.isNotBlank() ||
+                _authors.value.isNotEmpty() ||
+                _videos.value.isNotEmpty() ||
+                isLoading ||
+                errorMessage != null
+            ) {
+                clearSearchState()
+            }
+            return
+        }
+        scheduleLiveSearch(query)
     }
 
     /**
@@ -135,16 +161,25 @@ class SearchViewModel @Inject constructor(
     ) {
         val query = value.trim()
         input = query
-        if (query.isEmpty() || isLoading) return
-        val fresh = query != keyword
-        if (fresh) {
-            clearSearchState()
-        }
+        if (query.isEmpty()) return
+        liveSearchJob?.cancel()
+        liveSearchJob = null
+        isLiveSearching = false
         viewModelScope.launch {
-            if (recordHistory) {
-                repo.recordHistory(query)
+            runSearch(query = query, recordHistory = recordHistory, live = false)
+        }
+    }
+
+    /**
+     * 输入关键词时的实时搜索：防抖后发起请求，期间保留上一批结果直到新结果返回
+     */
+    private fun scheduleLiveSearch(query: String) {
+        liveSearchJob = viewModelScope.launch {
+            delay(LIVE_SEARCH_DEBOUNCE_MS)
+            if (query == keyword && _authors.value.isNotEmpty() && errorMessage == null) {
+                return@launch
             }
-            search(query)
+            runSearch(query = query, recordHistory = false, live = true)
         }
     }
 
@@ -195,8 +230,10 @@ class SearchViewModel @Inject constructor(
         time = timeValue
         order = nextOrder
         if (keyword.isBlank()) return
+        liveSearchJob?.cancel()
+        liveSearchJob = null
         viewModelScope.launch {
-            search(keyword)
+            runSearch(keyword, recordHistory = false, live = false)
         }
     }
 
@@ -216,7 +253,7 @@ class SearchViewModel @Inject constructor(
     }
 
     fun loadMore() {
-        if (keyword.isBlank() || next.isBlank() || isLoading || isLoadingMore) return
+        if (keyword.isBlank() || next.isBlank() || isLoading || isLoadingMore || isLiveSearching) return
         viewModelScope.launch {
             try {
                 isLoadingMore = true
@@ -242,30 +279,55 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    private suspend fun search(query: String) {
-        resetLiveTracking()
-        try {
+    private suspend fun runSearch(
+        query: String,
+        recordHistory: Boolean,
+        live: Boolean
+    ) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val epoch = ++searchEpoch
+        if (recordHistory) {
+            viewModelScope.launch {
+                runCatching { repo.recordHistory(trimmed) }
+            }
+        }
+        if (live) {
+            isLiveSearching = true
+        } else {
             isLoading = true
-            next = ""
-            authorIds.clear()
-            videoIds.clear()
-            _authors.value = emptyList()
-            _videos.value = emptyList()
-            errorMessage = null
-            val page = repo.search(buildReq(query, ""))
-            keyword = page.keyword
-            input = page.keyword
+        }
+        errorMessage = null
+        try {
+            val page = repo.search(buildReq(trimmed, ""))
+            if (epoch != searchEpoch) return
+            keyword = if (live) trimmed else page.keyword.ifBlank { trimmed }
+            if (!live) {
+                input = keyword
+            }
             next = page.next
             syncFilters(page.filters)
-            val authors = page.authors.filter { authorIds.add(it.mid) }
+            val authors = page.authors.distinctBy { it.mid }
+            val videos = page.videos.distinctBy { it.aid to it.cid }
+            authorIds.clear()
+            authorIds += authors.map { it.mid }
+            videoIds.clear()
+            videoIds += videos.map { it.aid to it.cid }
+            resetLiveTracking()
             _authors.value = authors
-            _videos.value = page.videos.filter { videoIds.add(it.aid to it.cid) }
+            _videos.value = videos
             onLiveAuthorsReplaced(authors)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            if (epoch != searchEpoch) return
             Logger.e(TAG, e) { "搜索失败" }
             errorMessage = e.message
         } finally {
-            isLoading = false
+            if (epoch == searchEpoch) {
+                isLoading = false
+                isLiveSearching = false
+            }
         }
     }
 
@@ -440,6 +502,12 @@ class SearchViewModel @Inject constructor(
     }
 
     private fun clearSearchState() {
+        searchEpoch += 1
+        liveSearchJob?.cancel()
+        liveSearchJob = null
+        isLoading = false
+        isLoadingMore = false
+        isLiveSearching = false
         resetLiveTracking()
         keyword = ""
         next = ""
@@ -460,5 +528,6 @@ class SearchViewModel @Inject constructor(
         const val SINCE_KEY = "since"
         const val CUSTOM_TIME = "custom"
         const val LIVE_STATUS_POLL_INTERVAL_MS = 30_000L
+        const val LIVE_SEARCH_DEBOUNCE_MS = 300L
     }
 }

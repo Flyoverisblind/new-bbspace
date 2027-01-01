@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.naaammme.bbspace.core.common.log.Logger
 import com.naaammme.bbspace.core.dynamic.DynamicRepository
 import com.naaammme.bbspace.core.live.LiveRepository
+import com.naaammme.bbspace.core.live.LiveUserStatusRepository
 import com.naaammme.bbspace.core.model.LiveRecordItem
 import com.naaammme.bbspace.core.model.SpaceProfile
 import com.naaammme.bbspace.core.model.SpaceTab2Item
@@ -19,10 +20,14 @@ import com.naaammme.bbspace.feature.space.navigation.SPACE_MID_ARG
 import com.naaammme.bbspace.feature.space.navigation.SPACE_NAME_ARG
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -31,6 +36,7 @@ class SpaceViewModel @Inject constructor(
     private val repo: SpaceRepository,
     private val dynamicRepo: DynamicRepository,
     private val liveRepo: LiveRepository,
+    private val liveUserStatusRepository: LiveUserStatusRepository,
     private val authStore: AuthStore
 ) : ViewModel() {
 
@@ -42,6 +48,11 @@ class SpaceViewModel @Inject constructor(
     )
     val uiState: StateFlow<SpaceUiState> = _uiState.asStateFlow()
 
+    private var liveStatusJob: Job? = null
+    private var livePollingJob: Job? = null
+    private var liveStatusEpoch = 0L
+    private var screenActive = false
+
     init {
         if (!isValidRoute) {
             _uiState.update {
@@ -52,8 +63,104 @@ class SpaceViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 空间页前后台状态：回到前台立即刷新开播状态，并开启定时轮询
+     */
+    fun setScreenActive(active: Boolean) {
+        if (screenActive == active) return
+        screenActive = active
+        if (active) {
+            if (isValidRoute) {
+                val live = _uiState.value.live
+                // 首次进入且查询仍在进行时不重复请求，避免同一次进入触发两次查询
+                if (live.loaded || !live.checking) {
+                    refreshLiveStatus()
+                }
+                startLivePolling()
+            }
+        } else {
+            stopLivePolling()
+        }
+    }
+
+    /**
+     * 查询 UP 主当前是否开播
+     *
+     * - 请求失败时保留上一次已知状态，避免把“查询失败”误判为“未开播”
+     * - 明确返回未开播 / 轮播时清除直播状态，界面平滑过渡到未开播态
+     * - 每次刷新递增 epoch，旧请求结果不会覆盖新状态
+     */
+    private fun refreshLiveStatus() {
+        val mid = route.mid
+        if (mid <= 0L) return
+        val epoch = ++liveStatusEpoch
+        liveStatusJob?.cancel()
+        liveStatusJob = viewModelScope.launch {
+            _uiState.update { current ->
+                if (current.live.checking) current
+                else current.copy(live = current.live.copy(checking = true))
+            }
+            try {
+                val result = liveUserStatusRepository.fetchStatuses(listOf(mid))
+                if (epoch != liveStatusEpoch) return@launch
+                if (mid in result.failedUids) {
+                    _uiState.update { current ->
+                        current.copy(live = current.live.copy(checking = false))
+                    }
+                    return@launch
+                }
+                val liveStatus = result.statuses[mid]?.takeIf { it.isLive }
+                _uiState.update { current ->
+                    current.copy(
+                        live = SpaceLiveUiState(
+                            status = liveStatus,
+                            loaded = true,
+                            checking = false
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.w(TAG) { "获取开播状态失败: ${e.message}" }
+                if (epoch == liveStatusEpoch) {
+                    _uiState.update { current ->
+                        current.copy(live = current.live.copy(checking = false))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startLivePolling() {
+        if (!screenActive) return
+        if (livePollingJob?.isActive == true) return
+        livePollingJob = viewModelScope.launch {
+            while (isActive && screenActive) {
+                delay(LIVE_STATUS_POLL_INTERVAL_MS)
+                if (screenActive) {
+                    refreshLiveStatus()
+                }
+            }
+        }
+    }
+
+    private fun stopLivePolling() {
+        livePollingJob?.cancel()
+        livePollingJob = null
+    }
+
+    override fun onCleared() {
+        liveStatusEpoch += 1
+        liveStatusJob?.cancel()
+        liveStatusJob = null
+        stopLivePolling()
+        super.onCleared()
+    }
+
     fun refresh() {
         if (!isValidRoute) return
+        refreshLiveStatus()
         val state = _uiState.value
         if (
             state.archive.isRefreshing ||
@@ -660,5 +767,6 @@ class SpaceViewModel @Inject constructor(
         const val TAG = "SpaceViewModel"
         const val LOAD_LIVE_RECORD_BATCH = 12
         const val LOAD_LIVE_RECORD_SCAN_PAGES = 5
+        const val LIVE_STATUS_POLL_INTERVAL_MS = 30_000L
     }
 }

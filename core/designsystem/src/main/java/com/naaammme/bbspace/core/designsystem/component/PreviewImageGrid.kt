@@ -1,5 +1,6 @@
 package com.naaammme.bbspace.core.designsystem.component
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -47,6 +48,9 @@ import androidx.compose.ui.window.DialogProperties
 import android.widget.Toast
 import androidx.compose.runtime.rememberCoroutineScope
 import com.naaammme.bbspace.core.common.media.ImageSaver
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.emphasizedEase
+import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.common.log.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -149,13 +153,35 @@ fun PreviewImageDialog(
         pageCount = { images.size }
     )
     var currentScale by remember(startIdx) { mutableFloatStateOf(1f) }
+    val animations = LocalAnimations.current
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        shown = true
+    }
+    // 与全应用一致的弹层入场节奏：标准淡入 + Emphasized 轻微缩放
+    val dialogAlpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = animations.standardEase(animations.medium),
+        label = "preview_dialog_alpha"
+    )
+    val dialogScale by animateFloatAsState(
+        targetValue = if (shown) 1f else 0.96f,
+        animationSpec = animations.emphasizedEase(animations.medium),
+        label = "preview_dialog_scale"
+    )
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = dialogAlpha
+                    scaleX = dialogScale
+                    scaleY = dialogScale
+                },
             color = Color.Black.copy(alpha = 0.96f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {

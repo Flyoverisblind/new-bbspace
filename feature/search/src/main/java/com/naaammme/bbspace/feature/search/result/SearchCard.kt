@@ -61,6 +61,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.naaammme.bbspace.core.designsystem.component.CoverImage
 import com.naaammme.bbspace.core.designsystem.component.rememberHighlightedTitle
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.animationsEnabled
+import com.naaammme.bbspace.core.designsystem.theme.emphasizedEase
+import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.model.LiveUserStatus
 import com.naaammme.bbspace.core.model.SearchAuthor
 import com.naaammme.bbspace.core.model.SearchFeedbackSec
@@ -137,15 +141,19 @@ private fun LiveAuthorAvatar(
     val liveColor = MaterialTheme.colorScheme.primary
     val onLiveColor = MaterialTheme.colorScheme.onPrimary
     val ringShape = MaterialTheme.shapes.large
+    val animations = LocalAnimations.current
 
     // 仅直播中才创建无限动画，非直播状态下没有额外动画开销
-    val pulse = if (isLive) {
+    val pulse = if (isLive && animations.animationsEnabled) {
         val transition = rememberInfiniteTransition(label = "live_avatar_pulse")
         val value by transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                animation = tween(
+                    durationMillis = (animations.long * 3).coerceAtLeast(240),
+                    easing = FastOutSlowInEasing
+                ),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "live_avatar_pulse_value"
@@ -156,12 +164,12 @@ private fun LiveAuthorAvatar(
     }
     val ringProgress by animateFloatAsState(
         targetValue = if (isLive) 1f else 0f,
-        animationSpec = tween(durationMillis = 260),
+        animationSpec = animations.emphasizedEase(animations.medium),
         label = "live_ring_progress"
     )
     val avatarInset by animateDpAsState(
         targetValue = if (isLive) 3.dp else 0.dp,
-        animationSpec = tween(durationMillis = 260),
+        animationSpec = animations.emphasizedEase(animations.medium),
         label = "live_avatar_inset"
     )
 
@@ -204,8 +212,16 @@ private fun LiveAuthorAvatar(
         )
         AnimatedVisibility(
             visible = isLive,
-            enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.82f, animationSpec = tween(220)),
-            exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.85f, animationSpec = tween(180)),
+            enter = fadeIn(animations.standardEase(animations.medium)) +
+                    scaleIn(
+                        initialScale = 0.82f,
+                        animationSpec = animations.emphasizedEase(animations.medium)
+                    ),
+            exit = fadeOut(animations.standardEase(animations.short)) +
+                    scaleOut(
+                        targetScale = 0.85f,
+                        animationSpec = animations.emphasizedEase(animations.short + animations.short)
+                    ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .offset(y = 4.dp)

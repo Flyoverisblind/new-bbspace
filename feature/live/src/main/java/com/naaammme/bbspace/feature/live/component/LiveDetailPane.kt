@@ -3,7 +3,8 @@ package com.naaammme.bbspace.feature.live.component
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -84,6 +85,8 @@ import com.naaammme.bbspace.core.designsystem.component.AvatarImage
 import com.naaammme.bbspace.core.designsystem.component.BiliAsyncImage
 import com.naaammme.bbspace.core.designsystem.component.BiliImageVariant
 import com.naaammme.bbspace.core.designsystem.component.StateMessageCard
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.model.LiveEmoteItem
 import com.naaammme.bbspace.core.model.LiveEmotePackage
 import com.naaammme.bbspace.core.model.LivePlaybackViewState
@@ -704,6 +707,7 @@ private fun LiveDanmakuInputBar(
     onNextRoom: () -> Unit
 ) {
     val maxLen = 40
+    val animations = LocalAnimations.current
     val keyboard = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -789,7 +793,11 @@ private fun LiveDanmakuInputBar(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        AnimatedVisibility(visible = emojiPanel) {
+        AnimatedVisibility(
+            visible = emojiPanel,
+            enter = fadeIn(animations.standardEase(animations.medium)),
+            exit = fadeOut(animations.standardEase(animations.short))
+        ) {
             LiveEmotePanel(
                 packages = emotePackages,
                 loading = emoteLoading,
@@ -907,8 +915,8 @@ private fun LiveDanmakuInputBar(
                     onLike()
                     scope.launch {
                         likeScale.snapTo(1f)
-                        likeScale.animateTo(1.22f, tween(110))
-                        likeScale.animateTo(1f, tween(180))
+                        likeScale.animateTo(1.22f, animations.standardEase(animations.short))
+                        likeScale.animateTo(1f, animations.standardEase(animations.medium))
                     }
                 },
                 modifier = Modifier

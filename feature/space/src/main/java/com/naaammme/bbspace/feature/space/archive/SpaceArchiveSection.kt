@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -183,10 +184,12 @@ private fun LazyListScope.contributeVideoSection(
                 key = { "contribute_${it.aid}_${it.cid}" },
                 contentType = { "video" }
             ) { video ->
-                SpaceVideoCard(
-                    video = video,
-                    onClick = { onOpenVideo(video.target) }
-                )
+                Box(modifier = Modifier.animateItem()) {
+                    SpaceVideoCard(
+                        video = video,
+                        onClick = { onOpenVideo(video.target) }
+                    )
+                }
             }
         }
     }
@@ -226,10 +229,12 @@ private fun LazyListScope.liveRecordSection(
                 contentType = { "live_record" }
             ) { item ->
                 val index = state.items.indexOf(item)
-                LiveRecordCard(
-                    item = item,
-                    onClick = { onOpenLiveRecord(state.items, index) }
-                )
+                Box(modifier = Modifier.animateItem()) {
+                    LiveRecordCard(
+                        item = item,
+                        onClick = { onOpenLiveRecord(state.items, index) }
+                    )
+                }
             }
         }
     }
@@ -382,10 +387,12 @@ private fun LazyListScope.videoSection(
                 key = { "${it.aid}_${it.cid}" },
                 contentType = { "video" }
             ) { video ->
-                SpaceVideoCard(
-                    video = video,
-                    onClick = { onOpenVideo(video.target) }
-                )
+                Box(modifier = Modifier.animateItem()) {
+                    SpaceVideoCard(
+                        video = video,
+                        onClick = { onOpenVideo(video.target) }
+                    )
+                }
             }
         }
     }

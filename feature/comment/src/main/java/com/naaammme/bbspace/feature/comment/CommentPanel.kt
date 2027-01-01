@@ -49,6 +49,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.naaammme.bbspace.core.common.log.Logger
 import com.naaammme.bbspace.core.designsystem.component.CommentCardSkeleton
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.emphasizedEase
+import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.designsystem.component.CommentHeaderSkeleton
 import com.naaammme.bbspace.core.designsystem.component.PreviewImage
 import com.naaammme.bbspace.core.designsystem.component.StateMessageCard
@@ -109,6 +112,7 @@ fun CommentPanel(
     val context = LocalContext.current
     val appCtx = context.applicationContext
     val scope = rememberCoroutineScope()
+    val animations = LocalAnimations.current
     val listContentPadding = PaddingValues(
         start = contentPadding.calculateStartPadding(layoutDirection),
         top = contentPadding.calculateTopPadding(),
@@ -353,8 +357,13 @@ fun CommentPanel(
                 targetState = replyThread,
                 contentKey = { it != null },
                 transitionSpec = {
-                    (slideInHorizontally { fullWidth -> fullWidth } + fadeIn())
-                        .togetherWith(slideOutHorizontally { fullWidth -> fullWidth } + fadeOut())
+                    (
+                            slideInHorizontally(animations.emphasizedEase(animations.long)) { fullWidth -> fullWidth } +
+                                    fadeIn(animations.standardEase(animations.medium))
+                            ).togetherWith(
+                            slideOutHorizontally(animations.emphasizedEase(animations.medium)) { fullWidth -> fullWidth } +
+                                    fadeOut(animations.standardEase(animations.short))
+                        )
                 },
                 label = "comment_thread_pane"
             ) { threadPane ->

@@ -3,7 +3,6 @@ package com.naaammme.bbspace.feature.video
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -55,6 +54,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.media3.common.util.UnstableApi
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.emphasizedEase
+import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.model.PlaybackSource
 import com.naaammme.bbspace.core.model.PlaybackStream
 import com.naaammme.bbspace.core.model.PlayerSettingsState
@@ -182,6 +184,7 @@ fun VideoScreen(
         val expandedContentW = (maxWidth - (playerTopPad * 2) - playerGap).coerceAtLeast(0.dp)
         val expandedPlayerW = expandedContentW * 0.54f
         val expandedPlayerH = (maxHeight - statusTop - (playerTopPad * 2)).coerceAtLeast(0.dp)
+        val animations = LocalAnimations.current
 
         when {
             !hostExpanded || fullOn -> {
@@ -223,8 +226,10 @@ fun VideoScreen(
                     AnimatedVisibility(
                         visible = detailsVisible,
                         modifier = Modifier.weight(1f),
-                        enter = fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 10 },
-                        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 12 }
+                        enter = fadeIn(animations.standardEase(animations.medium)) +
+                                slideInVertically(animations.emphasizedEase(animations.long)) { it / 10 },
+                        exit = fadeOut(animations.standardEase(animations.short)) +
+                                slideOutVertically(animations.emphasizedEase(animations.short + animations.short)) { it / 12 }
                     ) {
                         VideoDetailPage(
                             modifier = Modifier.fillMaxSize(),
@@ -275,8 +280,10 @@ fun VideoScreen(
                     AnimatedVisibility(
                         visible = detailsVisible,
                         modifier = Modifier.weight(1f),
-                        enter = fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 10 },
-                        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 12 }
+                        enter = fadeIn(animations.standardEase(animations.medium)) +
+                                slideInVertically(animations.emphasizedEase(animations.long)) { it / 10 },
+                        exit = fadeOut(animations.standardEase(animations.short)) +
+                                slideOutVertically(animations.emphasizedEase(animations.short + animations.short)) { it / 12 }
                     ) {
                         VideoDetailPage(
                             modifier = Modifier

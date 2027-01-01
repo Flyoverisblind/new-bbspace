@@ -1,11 +1,8 @@
 package com.naaammme.bbspace.feature.live.component
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -43,6 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.emphasizedEase
+import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.model.DanmakuConfig
 import com.naaammme.bbspace.core.model.LiveEmoteItem
 import com.naaammme.bbspace.core.model.LiveEmotePackage
@@ -89,6 +89,7 @@ internal fun LivePlaybackBody(
     modifier: Modifier = Modifier
 ) {
     val danmakuOn = settingsState.danmaku.enabled
+    val animations = LocalAnimations.current
     val swipeUp by rememberUpdatedState(onNextRoom)
     val swipeDown by rememberUpdatedState(onPreviousRoom)
     val offsetY = remember { Animatable(0f) }
@@ -118,7 +119,7 @@ internal fun LivePlaybackBody(
                         scope.launch {
                             offsetY.animateTo(
                                 targetValue = -height,
-                                animationSpec = tween(SLIDE_OUT_MS, easing = FastOutLinearInEasing)
+                                animationSpec = animations.emphasizedEase(animations.medium)
                             )
                             enterDir = 1
                             swipeUp()
@@ -126,7 +127,7 @@ internal fun LivePlaybackBody(
                             if (offsetY.value <= -height + 1f) {
                                 offsetY.animateTo(
                                     targetValue = 0f,
-                                    animationSpec = tween(SLIDE_RESTORE_MS, easing = FastOutSlowInEasing)
+                                    animationSpec = animations.standardEase(animations.medium)
                                 )
                             }
                         }
@@ -135,7 +136,7 @@ internal fun LivePlaybackBody(
                         scope.launch {
                             offsetY.animateTo(
                                 targetValue = height,
-                                animationSpec = tween(SLIDE_OUT_MS, easing = FastOutLinearInEasing)
+                                animationSpec = animations.emphasizedEase(animations.medium)
                             )
                             enterDir = -1
                             swipeDown()
@@ -143,7 +144,7 @@ internal fun LivePlaybackBody(
                             if (offsetY.value >= height - 1f) {
                                 offsetY.animateTo(
                                     targetValue = 0f,
-                                    animationSpec = tween(SLIDE_RESTORE_MS, easing = FastOutSlowInEasing)
+                                    animationSpec = animations.standardEase(animations.medium)
                                 )
                             }
                         }
@@ -174,10 +175,10 @@ internal fun LivePlaybackBody(
             offsetY.snapTo(dir * height * ENTER_OFFSET_FRACTION)
             offsetY.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(SLIDE_IN_MS, easing = FastOutSlowInEasing)
+                animationSpec = animations.emphasizedEase(animations.long)
             )
         } else if (offsetY.value != 0f) {
-            offsetY.animateTo(0f, tween(SLIDE_RESTORE_MS))
+            offsetY.animateTo(0f, animations.standardEase(animations.medium))
         }
     }
 
@@ -428,8 +429,5 @@ private fun formatLiveDurationText(brief: LiveRoomBrief?): String? {
 }
 
 private const val SWIPE_THRESHOLD_DP = 64
-private const val SLIDE_OUT_MS = 190
-private const val SLIDE_IN_MS = 260
-private const val SLIDE_RESTORE_MS = 220
 private const val SWITCH_FALLBACK_RESTORE_MS = 1_500L
 private const val ENTER_OFFSET_FRACTION = 0.55f

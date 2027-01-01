@@ -15,6 +15,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -22,6 +23,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.naaammme.bbspace.core.designsystem.component.CollapsingTopBarScaffold
 import com.naaammme.bbspace.core.model.LiveRecordItem
@@ -46,6 +50,7 @@ fun SpaceScreen(
     viewModel: SpaceViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val videoListState = rememberLazyListState()
     val dynamicListState = rememberLazyListState()
     val liveRecordListState = rememberLazyListState()
@@ -58,6 +63,25 @@ fun SpaceScreen(
     val dynamicsState = rememberUpdatedState(state.dynamics)
     val liveRecordsState = rememberUpdatedState(state.liveRecords)
     val selectedSectionState = rememberUpdatedState(state.selectedSection)
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val lifecycle = lifecycleOwner.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setScreenActive(true)
+                Lifecycle.Event.ON_PAUSE -> viewModel.setScreenActive(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            viewModel.setScreenActive(true)
+        }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            viewModel.setScreenActive(false)
+        }
+    }
 
     LaunchedEffect(listState, state.selectedSection) {
         snapshotFlow {
@@ -143,6 +167,8 @@ fun SpaceScreen(
             ) {
                 spaceHeaderSection(
                     state = header,
+                    live = state.live,
+                    onOpenLive = onOpenLive,
                     onOpenFollowings = {
                         onOpenRelation(header.profile.mid, 0)
                     },
