@@ -16,6 +16,7 @@ import com.naaammme.bbspace.core.model.SearchAuthor
 import com.naaammme.bbspace.core.model.SearchHistoryOrder
 import com.naaammme.bbspace.core.model.SearchOrder
 import com.naaammme.bbspace.core.model.SearchReq
+import com.naaammme.bbspace.core.model.SearchSuggestion
 import com.naaammme.bbspace.core.model.SearchTime
 import com.naaammme.bbspace.core.model.SearchVideo
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -65,8 +66,12 @@ class SearchViewModel @Inject constructor(
     var errorMessage by mutableStateOf<String?>(null)
         private set
 
-    /** 输入关键词后的实时搜索是否进行中（保留旧结果，仅展示细进度条，避免列表闪烁） */
-    var isLiveSearching by mutableStateOf(false)
+    /** 输入框当前关键词对应的搜索联想词 */
+    var suggestions by mutableStateOf<List<SearchSuggestion>>(emptyList())
+        private set
+
+    /** 是否正在拉取搜索联想词 */
+    var isLoadingSuggestions by mutableStateOf(false)
         private set
 
     val canLoadMore: Boolean
@@ -108,7 +113,8 @@ class SearchViewModel @Inject constructor(
 
     /** 搜索请求版本号：递增后旧请求的结果会被丢弃，避免覆盖最新输入的结果 */
     private var searchEpoch = 0L
-    private var liveSearchJob: Job? = null
+    private var suggestionJob: Job? = null
+    private var suggestionEpoch = 0L
 
     fun selectedOf(key: String): Set<String> {
         return sel[key].orEmpty()
@@ -118,22 +124,49 @@ class SearchViewModel @Inject constructor(
         if (value == input) return
         input = value
         val query = value.trim()
-        liveSearchJob?.cancel()
-        liveSearchJob = null
+        suggestionJob?.cancel()
+        suggestionJob = null
+        suggestionEpoch += 1
         if (query.isEmpty()) {
-            isLiveSearching = false
-            if (
-                keyword.isNotBlank() ||
-                _authors.value.isNotEmpty() ||
-                _videos.value.isNotEmpty() ||
-                isLoading ||
-                errorMessage != null
-            ) {
-                clearSearchState()
-            }
+            suggestions = emptyList()
+            isLoadingSuggestions = false
             return
         }
-        scheduleLiveSearch(query)
+        scheduleSuggestion(query)
+    }
+
+    /**
+     * 输入关键词时的联想词请求：防抖后发起，保留上一批建议直到新结果返回，避免列表闪烁
+     */
+    private fun scheduleSuggestion(query: String) {
+        val epoch = ++suggestionEpoch
+        suggestionJob = viewModelScope.launch {
+            delay(SUGGEST_DEBOUNCE_MS)
+            isLoadingSuggestions = true
+            try {
+                val result = repo.fetchSuggestions(query)
+                if (epoch != suggestionEpoch) return@launch
+                suggestions = result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (epoch == suggestionEpoch) {
+                    Logger.w(TAG) { "获取搜索建议失败: ${e.message}" }
+                }
+            } finally {
+                if (epoch == suggestionEpoch) {
+                    isLoadingSuggestions = false
+                }
+            }
+        }
+    }
+
+    private fun cancelSuggestions(clear: Boolean = true) {
+        suggestionJob?.cancel()
+        suggestionJob = null
+        suggestionEpoch += 1
+        isLoadingSuggestions = false
+        if (clear) suggestions = emptyList()
     }
 
     /**
@@ -155,31 +188,36 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 提交搜索：点击搜索按钮 / 键盘搜索 / 点击联想词或历史记录时调用，进入视频结果页
+     */
     fun submitSearch(
         value: String = input,
         recordHistory: Boolean = true
     ) {
         val query = value.trim()
-        input = query
         if (query.isEmpty()) return
-        liveSearchJob?.cancel()
-        liveSearchJob = null
-        isLiveSearching = false
-        viewModelScope.launch {
-            runSearch(query = query, recordHistory = recordHistory, live = false)
+        input = query
+        cancelSuggestions()
+        val fresh = query != keyword
+        if (fresh) {
+            order = SearchOrder.DEFAULT
+            filters = emptyList()
+            time = SearchTime()
+            sel = emptyMap()
         }
-    }
-
-    /**
-     * 输入关键词时的实时搜索：防抖后发起请求，期间保留上一批结果直到新结果返回
-     */
-    private fun scheduleLiveSearch(query: String) {
-        liveSearchJob = viewModelScope.launch {
-            delay(LIVE_SEARCH_DEBOUNCE_MS)
-            if (query == keyword && _authors.value.isNotEmpty() && errorMessage == null) {
-                return@launch
-            }
-            runSearch(query = query, recordHistory = false, live = true)
+        keyword = query
+        next = ""
+        errorMessage = null
+        authorIds.clear()
+        videoIds.clear()
+        resetLiveTracking()
+        _authors.value = emptyList()
+        _videos.value = emptyList()
+        searchEpoch += 1
+        isLoading = true
+        viewModelScope.launch {
+            runSearch(query = query, recordHistory = recordHistory)
         }
     }
 
@@ -230,30 +268,27 @@ class SearchViewModel @Inject constructor(
         time = timeValue
         order = nextOrder
         if (keyword.isBlank()) return
-        liveSearchJob?.cancel()
-        liveSearchJob = null
+        cancelSuggestions(clear = false)
+        searchEpoch += 1
+        isLoading = true
         viewModelScope.launch {
-            runSearch(keyword, recordHistory = false, live = false)
+            runSearch(keyword, recordHistory = false)
         }
     }
 
     fun consumeBack(): Boolean {
-        val hasState = keyword.isNotBlank() ||
-                _authors.value.isNotEmpty() ||
-                _videos.value.isNotEmpty() ||
+        // 输入框为空时页面展示的是搜索历史，此时返回直接退出搜索页
+        val hasState = input.isNotBlank() ||
+                suggestions.isNotEmpty() ||
                 isLoading ||
-                isLoadingMore ||
-                errorMessage != null ||
-                filters.isNotEmpty() ||
-                sel.isNotEmpty() ||
-                time.isActive
+                isLoadingSuggestions
         if (!hasState) return false
         clearSearchState()
         return true
     }
 
     fun loadMore() {
-        if (keyword.isBlank() || next.isBlank() || isLoading || isLoadingMore || isLiveSearching) return
+        if (keyword.isBlank() || next.isBlank() || isLoading || isLoadingMore) return
         viewModelScope.launch {
             try {
                 isLoadingMore = true
@@ -281,8 +316,7 @@ class SearchViewModel @Inject constructor(
 
     private suspend fun runSearch(
         query: String,
-        recordHistory: Boolean,
-        live: Boolean
+        recordHistory: Boolean
     ) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
@@ -292,19 +326,12 @@ class SearchViewModel @Inject constructor(
                 runCatching { repo.recordHistory(trimmed) }
             }
         }
-        if (live) {
-            isLiveSearching = true
-        } else {
-            isLoading = true
-        }
+        isLoading = true
         errorMessage = null
         try {
             val page = repo.search(buildReq(trimmed, ""))
             if (epoch != searchEpoch) return
-            keyword = if (live) trimmed else page.keyword.ifBlank { trimmed }
-            if (!live) {
-                input = keyword
-            }
+            keyword = trimmed
             next = page.next
             syncFilters(page.filters)
             val authors = page.authors.distinctBy { it.mid }
@@ -326,7 +353,6 @@ class SearchViewModel @Inject constructor(
         } finally {
             if (epoch == searchEpoch) {
                 isLoading = false
-                isLiveSearching = false
             }
         }
     }
@@ -503,12 +529,11 @@ class SearchViewModel @Inject constructor(
 
     private fun clearSearchState() {
         searchEpoch += 1
-        liveSearchJob?.cancel()
-        liveSearchJob = null
+        cancelSuggestions()
         isLoading = false
         isLoadingMore = false
-        isLiveSearching = false
         resetLiveTracking()
+        input = ""
         keyword = ""
         next = ""
         order = SearchOrder.DEFAULT
@@ -528,6 +553,6 @@ class SearchViewModel @Inject constructor(
         const val SINCE_KEY = "since"
         const val CUSTOM_TIME = "custom"
         const val LIVE_STATUS_POLL_INTERVAL_MS = 30_000L
-        const val LIVE_SEARCH_DEBOUNCE_MS = 300L
+        const val SUGGEST_DEBOUNCE_MS = 180L
     }
 }

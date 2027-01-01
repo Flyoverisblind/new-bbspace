@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -39,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -46,6 +50,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -56,6 +61,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.naaammme.bbspace.core.designsystem.component.roundScreenSafePadding
+import com.naaammme.bbspace.core.designsystem.seamless.SearchTransitionCoordinator
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -63,6 +69,7 @@ import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import com.naaammme.bbspace.core.designsystem.theme.ThemeConfig
+import com.naaammme.bbspace.core.designsystem.theme.TransitionStyle
 import com.naaammme.bbspace.core.designsystem.theme.buildNavTransitions
 import com.naaammme.bbspace.core.model.FavoriteContentTarget
 import com.naaammme.bbspace.core.model.HistoryTarget
@@ -162,6 +169,20 @@ fun AppNavHost(
     var videoTransitionSource by remember { mutableStateOf<VideoTransitionSource?>(null) }
     var videoDetailsVisible by remember { mutableStateOf(true) }
     var videoHostSuppressed by remember { mutableStateOf(false) }
+    var searchTransition by remember { mutableStateOf<SearchTransitionState?>(null) }
+    var searchTransitionSource by remember { mutableStateOf<Rect?>(null) }
+    var seamlessSearchActive by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val statusBarsTopPx = with(density) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
+    }
+    val screenWidthPx = LocalConfiguration.current.screenWidthDp * density.density
+    val fallbackSearchRect = remember(density, statusBarsTopPx, screenWidthPx) {
+        val left = with(density) { 16.dp.toPx() }
+        val top = statusBarsTopPx + with(density) { 8.dp.toPx() }
+        val height = with(density) { 44.dp.toPx() }
+        Rect(left, top, (screenWidthPx - left).coerceAtLeast(left + 1f), top + height)
+    }
     val videoTransitionDurationMs = (320f * themeConfig.animationSpeed.multiplier)
         .roundToInt()
         .coerceAtLeast(1)
@@ -268,6 +289,36 @@ fun AppNavHost(
         playbackHostViewModel.expand()
         videoViewModel.openRoot(target)
     }
+    val openSearch: () -> Unit = {
+        if (themeConfig.videoTransitionEnabled) {
+            val source = SearchTransitionCoordinator.searchBarBounds ?: fallbackSearchRect
+            searchTransitionSource = source
+            seamlessSearchActive = true
+            searchTransition = SearchTransitionState(
+                source = source,
+                phase = SearchTransitionPhase.Opening
+            )
+        } else {
+            rootNavController.navigateToSearch()
+        }
+    }
+    val closeSearch: () -> Unit = {
+        val source = searchTransitionSource ?: SearchTransitionCoordinator.searchBarBounds
+        if (
+            themeConfig.videoTransitionEnabled &&
+            source != null &&
+            searchTransition?.phase != SearchTransitionPhase.Closing
+        ) {
+            seamlessSearchActive = true
+            searchTransition = SearchTransitionState(
+                source = source,
+                phase = SearchTransitionPhase.Closing
+            )
+            rootNavController.popBackStack()
+        } else {
+            rootNavController.popBackStack()
+        }
+    }
     val openVideoPlaylist: (List<VideoQueueItem>, Int) -> Unit = { items, startIndex ->
         if (items.isNotEmpty()) {
             startCompatVideoTransition(items[startIndex.coerceIn(0, items.lastIndex)].target)
@@ -306,9 +357,13 @@ fun AppNavHost(
         playbackHostViewModel.minimize()
         rootNavController.navigateToDynamicDetail(opusId, opusType)
     }
-    val transitions = remember(themeConfig.transitionStyle, themeConfig.animationSpeed) {
+    val transitions = remember(
+        themeConfig.transitionStyle,
+        themeConfig.animationSpeed,
+        seamlessSearchActive
+    ) {
         buildNavTransitions<NavBackStackEntry>(
-            themeConfig.transitionStyle,
+            if (seamlessSearchActive) TransitionStyle.NONE else themeConfig.transitionStyle,
             themeConfig.animationSpeed
         )
     }
@@ -350,7 +405,7 @@ fun AppNavHost(
                 MainTabsScaffold(
                     currentTab = currentTab,
                     onTabChange = { currentTab = it },
-                    onNavigateToSearch = { rootNavController.navigateToSearch() },
+                    onNavigateToSearch = openSearch,
                     onNavigateToSettings = { rootNavController.navigate(SETTINGS_ROUTE) },
                     onNavigateToAccount = { rootNavController.navigate(ACCOUNT_ROUTE) },
                     onNavigateToBbSpace = { rootNavController.navigateToBbSpace() },
@@ -415,7 +470,7 @@ fun AppNavHost(
             )
             settingsScreen(rootNavController)
             searchScreen(
-                onBack = { rootNavController.popBackStack() },
+                onBack = closeSearch,
                 onOpenSpace = rootNavController::navigateToSpace,
                 onOpenVideo = openVideo,
                 onOpenLive = openLive
@@ -611,6 +666,28 @@ fun AppNavHost(
                     videoTransition = null
                     videoTransitionSource = null
                     videoDetailsVisible = true
+                }
+            )
+
+            SearchTransitionOverlay(
+                state = searchTransition,
+                durationMs = videoTransitionDurationMs,
+                onOpened = {
+                    if (searchTransition?.phase == SearchTransitionPhase.Opening) {
+                        rootNavController.navigateToSearch()
+                        searchTransition = searchTransition?.copy(
+                            phase = SearchTransitionPhase.Open,
+                            fadeOut = true
+                        )
+                    }
+                },
+                onFaded = {
+                    searchTransition = null
+                    seamlessSearchActive = false
+                },
+                onClosed = {
+                    searchTransition = null
+                    seamlessSearchActive = false
                 }
             )
         }

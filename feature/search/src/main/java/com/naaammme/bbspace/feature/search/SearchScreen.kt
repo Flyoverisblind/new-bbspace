@@ -1,10 +1,14 @@
 package com.naaammme.bbspace.feature.search
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +52,7 @@ import com.naaammme.bbspace.core.designsystem.component.FilledTabRow
 import com.naaammme.bbspace.core.designsystem.component.StateMessageCard
 import com.naaammme.bbspace.core.designsystem.component.VideoListCardSkeleton
 import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
+import com.naaammme.bbspace.core.designsystem.theme.emphasizedEase
 import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.model.LiveRoute
 import com.naaammme.bbspace.core.model.SearchFilter
@@ -58,6 +63,7 @@ import com.naaammme.bbspace.feature.search.result.SearchAuthorCard
 import com.naaammme.bbspace.feature.search.filter.SearchFiltersSheet
 import com.naaammme.bbspace.feature.search.history.SearchHistoryPanel
 import com.naaammme.bbspace.feature.search.result.SearchCard
+import com.naaammme.bbspace.feature.search.result.SearchSuggestionList
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,12 +88,16 @@ fun SearchScreen(
     val filters = viewModel.filters.filterNot { it.key == SORT_KEY }
     val hasActiveExtraFilter = filters.any { viewModel.selectedOf(it.key).isNotEmpty() } || viewModel.time.isActive
     val animations = LocalAnimations.current
+    val trimmedInput = viewModel.input.trim()
+    val showingResults = viewModel.keyword.isNotBlank() && trimmedInput == viewModel.keyword
+    val showingSuggestions = trimmedInput.isNotEmpty() && !showingResults
     val contentState = when {
-        hasItems -> SearchContentState.RESULTS
-        viewModel.isLoading && viewModel.errorMessage == null -> SearchContentState.LOADING
-        viewModel.errorMessage != null -> SearchContentState.ERROR
-        viewModel.keyword.isBlank() -> SearchContentState.HISTORY
-        else -> SearchContentState.EMPTY
+        showingSuggestions -> SearchContentState.SUGGESTIONS
+        showingResults && hasItems -> SearchContentState.RESULTS
+        showingResults && viewModel.isLoading && viewModel.errorMessage == null -> SearchContentState.LOADING
+        showingResults && viewModel.errorMessage != null -> SearchContentState.ERROR
+        showingResults -> SearchContentState.EMPTY
+        else -> SearchContentState.HISTORY
     }
     val handleBack = {
         if (!viewModel.consumeBack()) {
@@ -138,6 +148,9 @@ fun SearchScreen(
     }
 
     CollapsingTopBarScaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         contentWindowInsets = WindowInsets(0),
         topBar = { scrollBehavior ->
             SearchTopBar(
@@ -159,8 +172,10 @@ fun SearchScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
         ) {
+            if (showingResults) {
             sortFilter?.takeIf { it.ops.size > 1 }?.let { filter ->
                 val trailing: (@Composable RowScope.() -> Unit)? =
                     if (filters.isNotEmpty()) {
@@ -204,9 +219,10 @@ fun SearchScreen(
                     )
                 }
             }
+            }
 
             AnimatedVisibility(
-                visible = viewModel.isLiveSearching || (viewModel.isLoading && hasItems),
+                visible = viewModel.isLoading && hasItems,
                 enter = fadeIn(animations.standardEase(animations.short)),
                 exit = fadeOut(animations.standardEase(animations.medium))
             ) {
@@ -220,12 +236,36 @@ fun SearchScreen(
                 )
             }
 
-            Crossfade(
+            AnimatedContent(
                 targetState = contentState,
-                animationSpec = animations.standardEase(animations.medium),
+                transitionSpec = {
+                    (
+                            fadeIn(animations.standardEase(animations.medium)) +
+                                    scaleIn(
+                                        initialScale = 0.97f,
+                                        animationSpec = animations.emphasizedEase(animations.medium)
+                                    )
+                            ).togetherWith(
+                            fadeOut(animations.standardEase(animations.short)) +
+                                    scaleOut(
+                                        targetScale = 1.015f,
+                                        animationSpec = animations.emphasizedEase(animations.short)
+                                    )
+                        )
+                },
                 label = "search_content"
             ) { state ->
                 when (state) {
+                    SearchContentState.SUGGESTIONS -> SearchSuggestionList(
+                        suggestions = viewModel.suggestions,
+                        query = trimmedInput,
+                        isLoading = viewModel.isLoadingSuggestions,
+                        onPick = { value ->
+                            keyboard?.hide()
+                            viewModel.submitSearch(value)
+                        }
+                    )
+
                     SearchContentState.LOADING -> SearchLoadingList()
 
                     SearchContentState.ERROR -> StateMessageCard(
@@ -256,7 +296,7 @@ fun SearchScreen(
 
                     SearchContentState.EMPTY -> StateMessageCard(
                         text = "没有找到结果",
-                        modifier = Modifier.fillMaxSize().padding(16.dp)
+                        modifier = Modifier.fillMaxWidth().padding(16.dp)
                     )
 
                     SearchContentState.RESULTS -> {
@@ -341,6 +381,7 @@ fun SearchScreen(
 }
 
 private enum class SearchContentState {
+    SUGGESTIONS,
     LOADING,
     ERROR,
     HISTORY,

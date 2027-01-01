@@ -3,6 +3,7 @@ package com.naaammme.bbspace.infra.network
 import com.naaammme.bbspace.infra.crypto.AppSigner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -70,6 +71,30 @@ class BiliRestClient @Inject constructor(
         val signedQuery = AppSigner.sign(params, profile.appKey, profile.appSec)
         val fullUrl = "$url?$signedQuery"
         return requireSuccess(executeJson(Request.Builder().url(fullUrl).get().withHeaders(profile).build()))
+    }
+
+    /**
+     * 发送不带签名与业务 code 校验的公开 GET 请求
+     *
+     * 用于搜索建议这类公开接口，调用方自行解析返回结构。
+     */
+    suspend fun getPublicJson(
+        url: String,
+        params: Map<String, String> = emptyMap()
+    ): JSONObject {
+        val builder = url.toHttpUrlOrNull()?.newBuilder()
+            ?: throw BiliApiException(-1, "Invalid url: $url")
+        params.forEach { (key, value) -> builder.addQueryParameter(key, value) }
+        val request = Request.Builder()
+            .url(builder.build())
+            .get()
+            .apply {
+                headerBuilder.build(BiliRestProfile.APP).forEach { (key, value) ->
+                    addHeader(key, value)
+                }
+            }
+            .build()
+        return executeJson(request)
     }
 
     /**

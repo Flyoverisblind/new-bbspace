@@ -127,7 +127,7 @@ fun VideoTransitionOverlay(
     }
 }
 
-private fun colorOsMorphRect(start: Rect, end: Rect, fraction: Float): Rect {
+internal fun colorOsMorphRect(start: Rect, end: Rect, fraction: Float): Rect {
     return Rect(
         left = lerp(start.left, end.left, fraction),
         top = lerp(start.top, end.top, fraction),
@@ -136,6 +136,6 @@ private fun colorOsMorphRect(start: Rect, end: Rect, fraction: Float): Rect {
     )
 }
 
-private fun lerp(start: Float, end: Float, fraction: Float): Float {
+internal fun lerp(start: Float, end: Float, fraction: Float): Float {
     return start + (end - start) * fraction
 }

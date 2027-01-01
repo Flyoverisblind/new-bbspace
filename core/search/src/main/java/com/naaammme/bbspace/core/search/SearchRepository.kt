@@ -11,6 +11,7 @@ import com.bapis.bilibili.polymer.app.search.v1.Item
 import com.bapis.bilibili.polymer.app.search.v1.SearchAllRequest
 import com.bapis.bilibili.polymer.app.search.v1.SearchAllResponse
 import com.bapis.bilibili.polymer.app.search.v1.Sort
+import com.naaammme.bbspace.core.common.log.Logger
 import com.naaammme.bbspace.core.common.media.httpsImageUrl
 import com.naaammme.bbspace.core.model.LiveStatus
 import com.naaammme.bbspace.core.model.SearchFeedbackItem as SearchFdItem
@@ -22,10 +23,12 @@ import com.naaammme.bbspace.core.model.SearchOrder
 import com.naaammme.bbspace.core.model.SearchPage
 import com.naaammme.bbspace.core.model.SearchReq
 import com.naaammme.bbspace.core.model.SearchAuthor
+import com.naaammme.bbspace.core.model.SearchSuggestion
 import com.naaammme.bbspace.core.model.SearchVideo
 import com.naaammme.bbspace.core.model.VideoTarget
 import com.naaammme.bbspace.core.model.VideoTargetTool
 import com.naaammme.bbspace.infra.grpc.BiliGrpcClient
+import com.naaammme.bbspace.infra.network.BiliRestClient
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -34,12 +37,14 @@ import dagger.hilt.components.SingletonComponent
 import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 @Singleton
 class SearchRepository @Inject constructor(
     private val grpcClient: BiliGrpcClient,
+    private val restClient: BiliRestClient,
     private val searchHistoryDao: SearchHistoryDao
 ) {
 
@@ -87,6 +92,143 @@ class SearchRepository @Inject constructor(
             next = resp.pagination.next,
             filters = resp.searchFilter.filterEntriesList.mapNotNull(::mapFilter)
         )
+    }
+
+    /**
+     * 获取搜索联想词（官方搜索建议接口），输入框输入时展示候选列表
+     */
+    suspend fun fetchSuggestions(query: String): List<SearchSuggestion> {
+        val term = query.trim()
+        if (term.isEmpty()) return emptyList()
+        val json = try {
+            restClient.getPublicJson(
+                url = SUGGEST_ENDPOINT,
+                params = mapOf(
+                    "term" to term,
+                    "main_ver" to "v1",
+                    "highlight" to ""
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Logger.w(TAG) { "获取搜索建议失败: ${e.message}" }
+            return emptyList()
+        }
+        if (json.optInt("code", 0) != 0) return emptyList()
+        val tags = json.optJSONObject("result")?.optJSONArray("tag") ?: return emptyList()
+        return buildList {
+            for (i in 0 until tags.length()) {
+                val item = tags.optJSONObject(i) ?: continue
+                val value = item.optString("value").trim()
+                    .ifBlank { item.optString("term").trim() }
+                if (value.isEmpty()) continue
+                val (display, highlights) = parseSuggestionName(item.optString("name"), value)
+                add(
+                    SearchSuggestion(
+                        value = value,
+                        display = display,
+                        highlights = highlights
+                    )
+                )
+                if (size >= MAX_SUGGESTIONS) break
+            }
+        }.distinctBy { it.value }
+    }
+
+    private fun parseSuggestionName(rawName: String, fallback: String): Pair<String, List<IntRange>> {
+        if (rawName.isBlank()) return fallback to emptyList()
+        val sb = StringBuilder()
+        val ranges = mutableListOf<IntRange>()
+        var highlightStart = -1
+        var i = 0
+        while (i < rawName.length) {
+            val c = rawName[i]
+            when {
+                rawName.regionMatches(i, "<em", 0, 3, ignoreCase = true) -> {
+                    val end = rawName.indexOf('>', i)
+                    if (end > 0) {
+                        highlightStart = sb.length
+                        i = end + 1
+                    } else {
+                        sb.append(c)
+                        i += 1
+                    }
+                }
+
+                rawName.regionMatches(i, "</em>", 0, 5, ignoreCase = true) -> {
+                    if (highlightStart in 0 until sb.length) {
+                        ranges += highlightStart until sb.length
+                    }
+                    highlightStart = -1
+                    i += 5
+                }
+
+                c == '<' -> {
+                    val end = rawName.indexOf('>', i)
+                    if (end > 0) {
+                        i = end + 1
+                    } else {
+                        sb.append(c)
+                        i += 1
+                    }
+                }
+
+                c == '&' -> {
+                    val entity = decodeHtmlEntityAt(rawName, i)
+                    if (entity != null) {
+                        sb.append(entity.first)
+                        i += entity.second
+                    } else {
+                        sb.append(c)
+                        i += 1
+                    }
+                }
+
+                else -> {
+                    sb.append(c)
+                    i += 1
+                }
+            }
+        }
+        if (highlightStart in 0 until sb.length) {
+            ranges += highlightStart until sb.length
+        }
+        val rawDisplay = sb.toString()
+        val display = rawDisplay.trim().ifEmpty { fallback }
+        // 首尾空白被裁剪后下标会错位，此时交由界面按输入关键词匹配高亮
+        val adjusted = if (display == rawDisplay) ranges else emptyList()
+        return display to adjusted
+    }
+
+    private fun decodeHtmlEntityAt(text: String, index: Int): Pair<String, Int>? {
+        val semi = text.indexOf(';', index)
+        if (semi < 0 || semi - index > 9) return null
+        val entity = text.substring(index + 1, semi)
+        val decoded = when (entity) {
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "nbsp" -> " "
+            else -> when {
+                entity.startsWith("#x", ignoreCase = true) -> {
+                    entity.substring(2).toIntOrNull(16)
+                        ?.takeIf { it in 0..0xFFFF }
+                        ?.toChar()
+                        ?.toString()
+                }
+                entity.startsWith("#") -> {
+                    entity.substring(1).toIntOrNull()
+                        ?.takeIf { it in 0..0xFFFF }
+                        ?.toChar()
+                        ?.toString()
+                }
+                else -> null
+            }
+        } ?: return null
+        return decoded to (semi - index + 1)
     }
 
     suspend fun recordHistory(keyword: String) {
@@ -293,6 +435,9 @@ class SearchRepository @Inject constructor(
         const val PAGE_SIZE = 20
         const val USER_ACT = "{\"act_seq\":[]}"
         const val DEFAULT_SUB = "default"
+        const val TAG = "SearchRepository"
+        const val SUGGEST_ENDPOINT = "https://s.search.bilibili.com/main/suggest"
+        const val MAX_SUGGESTIONS = 10
         const val CATEGORY_KEY = "category"
         const val DURATION_KEY = "duration"
         val HTML_TAG_REGEX = Regex("""<[^>]+>""")

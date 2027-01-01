@@ -15,6 +15,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
@@ -121,16 +124,22 @@ internal fun SearchTopBar(
                         )
                     }
                 }
-                IconButton(
+                TextButton(
                     onClick = {
                         focusManager.clearFocus(force = true)
                         keyboard?.hide()
                         onSearch()
-                    }
+                    },
+                    enabled = text.isNotBlank()
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "搜索"
+                    Text(
+                        text = "搜索",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (text.isNotBlank()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        }
                     )
                 }
             }

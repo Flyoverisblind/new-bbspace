@@ -112,3 +112,17 @@ data class SearchPage(
     val next: String,
     val filters: List<SearchFilter>
 )
+
+/**
+ * 搜索建议（输入关键词时展示的联想词）
+ *
+ * @param value 点击后用于搜索的关键词
+ * @param display 展示文案（已去除高亮标签）
+ * @param highlights 需要高亮显示的字符区间（对应 [display] 的下标）
+ */
+@Immutable
+data class SearchSuggestion(
+    val value: String,
+    val display: String = value,
+    val highlights: List<IntRange> = emptyList()
+)
