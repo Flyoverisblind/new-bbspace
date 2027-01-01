@@ -35,6 +35,7 @@ import com.naaammme.bbspace.core.model.im.MsgFeedCursor
 import com.naaammme.bbspace.core.model.im.MsgFeedItem
 import com.naaammme.bbspace.core.model.im.MsgFeedPage
 import com.naaammme.bbspace.core.common.AuthProvider
+import com.naaammme.bbspace.core.common.log.Logger
 import com.naaammme.bbspace.core.common.media.httpsImageUrlOrNull
 import com.naaammme.bbspace.core.model.ImConversationPage
 import com.naaammme.bbspace.core.model.ImEmote
@@ -46,10 +47,16 @@ import com.naaammme.bbspace.core.model.ImMsgType
 import com.naaammme.bbspace.core.model.ImSessionItem
 import com.naaammme.bbspace.core.model.ImSessionTab
 import com.naaammme.bbspace.infra.grpc.BiliGrpcClient
+import com.naaammme.bbspace.infra.network.BiliRestClient
+import com.naaammme.bbspace.infra.network.BiliRestParamBuilder
+import com.naaammme.bbspace.infra.network.BiliRestProfile
 import javax.inject.Inject
 import javax.inject.Singleton
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,11 +68,20 @@ import java.util.concurrent.ConcurrentHashMap
 class ImRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val grpcClient: BiliGrpcClient,
+    private val restClient: BiliRestClient,
+    private val restParamBuilder: BiliRestParamBuilder,
     private val authProvider: AuthProvider
 ) {
 
-    /** 会话消息接口下发的表情定义缓存：token -> 表情，发送消息时同样可复用 */
+    /**
+     * 表情定义缓存：token -> 表情。
+     * 来源有两处：会话消息接口下发的 e_infos，以及表情面板接口（私信面板），
+     * 会话摘要渲染、消息气泡与发送消息都复用这份缓存。
+     */
     private val emoteCache = ConcurrentHashMap<String, ImEmote>()
+    private val emotePanelMutex = Mutex()
+    @Volatile
+    private var emotePanelLoaded = false
 
     suspend fun fetchSessions(
         tab: ImSessionTab = ImSessionTab.DEFAULT,
@@ -314,17 +330,19 @@ class ImRepository @Inject constructor(
             requestBytes = requestBytes,
             parser = parser
         )
+        // 会话摘要里的 [表情] 需要表情面板数据才能渲染成图片；失败时静默回退为原始文本
+        ensureEmotePanelLoaded()
         return withContext(Dispatchers.Default) {
             ImPage(
                 tabs = IM_TABS,
                 currentTab = tab,
                 paginationParams = pagination(reply).toModel(),
-                sessions = sessions(reply).map(::mapSession)
+                sessions = sessions(reply).map { mapSession(it, emoteCache.values.toList()) }
             )
         }
     }
 
-    private fun mapSession(session: Session): ImSessionItem {
+    private fun mapSession(session: Session, emotes: List<ImEmote>): ImSessionItem {
         val talkerId = when (session.id.idCase) {
             com.bapis.bilibili.app.im.v1.SessionId.IdCase.PRIVATE_ID -> session.id.privateId.talkerUid
             com.bapis.bilibili.app.im.v1.SessionId.IdCase.GROUP_ID -> session.id.groupId.groupId
@@ -342,8 +360,74 @@ class ImRepository @Inject constructor(
             unreadCount = session.unread.number,
             timeMicros = session.timestamp,
             isPinned = session.isPinned,
-            isMuted = session.isMuted
+            isMuted = session.isMuted,
+            emotes = emotes
         )
+    }
+
+    /**
+     * 加载私信表情面板（仅首次成功加载，失败则下次会话刷新时重试）
+     */
+    private suspend fun ensureEmotePanelLoaded() {
+        if (emotePanelLoaded) return
+        emotePanelMutex.withLock {
+            if (emotePanelLoaded) return
+            if (loadEmotePanel()) {
+                emotePanelLoaded = true
+            }
+        }
+    }
+
+    private suspend fun loadEmotePanel(): Boolean {
+        // 优先私信表情面板；部分账号下 im 面板可能为空，回退到评论公共表情（私信同样可用）
+        for (business in EMOTE_PANEL_BUSINESSES) {
+            val loaded = try {
+                fetchEmotePanel(business)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.w(TAG) { "获取私信表情面板失败 business=$business: ${e.message}" }
+                false
+            }
+            if (loaded) return true
+        }
+        return false
+    }
+
+    private suspend fun fetchEmotePanel(business: String): Boolean {
+        val ts = System.currentTimeMillis() / 1000L
+        val accessToken = authProvider.accessToken
+        // App 端签名接口，使用 access_key 登录态，不依赖网页 Cookie
+        val json = restClient.getSigned(
+            url = EMOTE_PANEL_ENDPOINT,
+            params = restParamBuilder.app(BiliRestProfile.APP, ts, accessToken) + mapOf(
+                "business" to business
+            ),
+            profile = BiliRestProfile.APP
+        )
+        val packages = json.optJSONObject("data")?.optJSONArray("packages") ?: return false
+        var parsed = 0
+        for (i in 0 until packages.length()) {
+            val pkg = packages.optJSONObject(i) ?: continue
+            // type 4 为颜文字包，url 字段是文字而不是图片地址
+            if (pkg.optInt("type") == 4) continue
+            val items = pkg.optJSONArray("emote") ?: continue
+            for (j in 0 until items.length()) {
+                val item = items.optJSONObject(j) ?: continue
+                val text = item.optString("text").trim()
+                if (text.isEmpty()) continue
+                val rawUrl = item.optString("url").trim()
+                if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://") && !rawUrl.startsWith("//")) {
+                    continue
+                }
+                val url = rawUrl.httpsImageUrlOrNull() ?: continue
+                val size = item.optJSONObject("meta")?.optInt("size", 1) ?: 1
+                // 保留 e_infos 里更完整的定义（可能带 gif 地址）
+                emoteCache.putIfAbsent(text, ImEmote(text = text, url = url, size = size))
+                parsed++
+            }
+        }
+        return parsed > 0
     }
 
     private fun mapMessage(msg: Msg, emotes: List<ImEmote>): ImMessage {
@@ -693,6 +777,9 @@ class ImRepository @Inject constructor(
         const val SEND_MSG_ENDPOINT = "bilibili.im.interface.v1.ImInterface/SendMsg"
         const val UPDATE_ACK_ENDPOINT = "bilibili.im.interface.v1.ImInterface/UpdateAck"
         const val MSG_FEED_LIST_ENDPOINT = "bilibili.im.gateway.interface.v1.ImGatewayApi/MsgFeedMsgList"
+        const val EMOTE_PANEL_ENDPOINT = "https://api.bilibili.com/x/emote/user/panel"
+        const val TAG = "ImRepository"
+        val EMOTE_PANEL_BUSINESSES = listOf("im", "reply")
         const val MAX_UNREAD_COUNT = 99
         const val DEFAULT_PAGE_SIZE = 20
         const val ORDER_DESC = 0

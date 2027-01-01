@@ -43,7 +43,9 @@ data class ImSessionItem(
     val unreadCount: Long = 0,
     val timeMicros: Long = 0,
     val isPinned: Boolean = false,
-    val isMuted: Boolean = false
+    val isMuted: Boolean = false,
+    /** 会话列表摘要里可用的表情定义，用于把 "[表情]" 渲染为图片 */
+    val emotes: List<ImEmote> = emptyList()
 )
 
 @Immutable

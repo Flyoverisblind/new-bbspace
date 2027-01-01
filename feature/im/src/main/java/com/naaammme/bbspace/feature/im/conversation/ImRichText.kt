@@ -37,6 +37,43 @@ private data class ParsedImText(
 )
 
 /**
+ * 会话列表摘要等单段文本：把 "[表情]" 触发词渲染为行内表情图片，未命中映射的 token 保留原文本。
+ */
+@Composable
+internal fun ImEmojiText(
+    text: String,
+    emotes: List<ImEmote>,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip
+) {
+    val parsed = remember(text, emotes) { parseImEmotes(text, emotes) }
+    val inlineContent = rememberEmoteInlineContent(parsed, style, color)
+    if (inlineContent == null) {
+        Text(
+            text = text,
+            modifier = modifier,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow
+        )
+        return
+    }
+    Text(
+        text = parsed.text,
+        inlineContent = inlineContent,
+        modifier = modifier,
+        style = style,
+        color = color,
+        maxLines = maxLines,
+        overflow = overflow
+    )
+}
+
+/**
  * 私信文本气泡：把 "[表情]" 触发词渲染为行内表情图片，并在结尾保留时间戳。
  */
 @Composable
@@ -62,7 +99,8 @@ internal fun ImMessageText(
         }
     }
     val longPressModifier = modifier.copyTextOnLongPress(copyText, "消息")
-    if (parsed.inlineEmotes.isEmpty()) {
+    val inlineContent = rememberEmoteInlineContent(parsed, style, color)
+    if (inlineContent == null) {
         Text(
             text = annotated,
             modifier = longPressModifier,
@@ -70,22 +108,6 @@ internal fun ImMessageText(
             color = color
         )
         return
-    }
-    val baseSize = style.fontSize.takeIf { it.isSpecified && it.value > 0f }
-        ?: MaterialTheme.typography.bodyMedium.fontSize
-    val inlineContent = remember(parsed.inlineEmotes, baseSize) {
-        parsed.inlineEmotes.associate { (id, emote) ->
-            val size = if (emote.size > 1) baseSize * 1.5f else baseSize
-            id to InlineTextContent(
-                placeholder = Placeholder(
-                    width = size,
-                    height = size,
-                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
-                )
-            ) {
-                ImEmoteImage(emote = emote)
-            }
-        }
     }
     Text(
         text = annotated,
@@ -97,13 +119,40 @@ internal fun ImMessageText(
 }
 
 @Composable
-private fun ImEmoteImage(emote: ImEmote) {
+private fun rememberEmoteInlineContent(
+    parsed: ParsedImText,
+    style: TextStyle,
+    color: Color
+): Map<String, InlineTextContent>? {
+    if (parsed.inlineEmotes.isEmpty()) return null
+    val baseSize = style.lineHeight.takeIf { it.isSpecified && it.value > 0f }
+        ?: style.fontSize.takeIf { it.isSpecified && it.value > 0f }
+        ?: MaterialTheme.typography.bodyMedium.fontSize
+    return remember(parsed.inlineEmotes, baseSize, color) {
+        parsed.inlineEmotes.associate { (id, emote) ->
+            val size = if (emote.size > 1) baseSize * 1.5f else baseSize
+            id to InlineTextContent(
+                placeholder = Placeholder(
+                    width = size,
+                    height = size,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                ImEmoteImage(emote = emote, color = color)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImEmoteImage(emote: ImEmote, color: Color) {
     var failed by remember(emote.url) { mutableStateOf(false) }
     val request = rememberBiliImageRequest(url = emote.url, variant = BiliImageVariant.Original)
     if (request == null || failed) {
         Text(
             text = emote.text,
             style = MaterialTheme.typography.labelSmall,
+            color = color,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Clip,

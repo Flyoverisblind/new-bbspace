@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naaammme.bbspace.core.designsystem.component.AvatarImage
 import com.naaammme.bbspace.core.model.ImSessionItem
+import com.naaammme.bbspace.feature.im.conversation.ImEmojiText
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -86,8 +87,9 @@ internal fun ImSessionCard(
                     )
                 }
 
-                Text(
+                ImEmojiText(
                     text = summaryText,
+                    emotes = item.emotes,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
