@@ -33,7 +33,27 @@ data class DanmakuItem(
     val colorfulType: Int,
     val type: Int,
     val oid: Long,
-    val dmFromType: Int
+    val dmFromType: Int,
+    /** 弹幕中的表情（触发词 -> 图片），渲染时替换为表情图片 */
+    val emojis: List<DanmakuEmote> = emptyList()
+)
+
+/**
+ * 弹幕内的表情定义
+ *
+ * @param token 文案中的触发词，如 "[滑稽]"
+ * @param url 表情图片地址
+ * @param width 表情原始宽度，0 表示未知
+ * @param height 表情原始高度，0 表示未知
+ * @param wholeMessage true 表示整条弹幕就是这张表情图片
+ */
+@Immutable
+data class DanmakuEmote(
+    val token: String,
+    val url: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val wholeMessage: Boolean = false
 )
 
 @Immutable

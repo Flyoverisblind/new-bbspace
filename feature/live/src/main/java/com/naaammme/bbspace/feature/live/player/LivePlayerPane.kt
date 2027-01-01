@@ -62,10 +62,12 @@ import com.naaammme.bbspace.core.model.LiveRoomSessionState
 import com.naaammme.bbspace.core.model.LiveStatus
 import com.naaammme.bbspace.core.model.PlaybackState
 import com.naaammme.bbspace.core.model.PlayerSettingsState
+import com.naaammme.bbspace.core.model.DanmakuEmote
 import com.naaammme.bbspace.core.model.DanmakuItem
 import com.naaammme.bbspace.core.model.DanmakuSessionState
 import com.naaammme.bbspace.feature.live.toUiMessage
 import com.naaammme.bbspace.infra.player.PlayerViewTargetBinder
+import com.naaammme.bbspace.infra.player.danmaku.DanmakuEmojiStore
 import com.naaammme.bbspace.infra.player.danmaku.DanmakuLayer
 import com.naaammme.bbspace.infra.player.danmaku.DanmakuOverlayState
 import com.naaammme.bbspace.infra.player.danmaku.DanmakuRenderMode
@@ -370,13 +372,16 @@ private fun LiveDanmakuEffect(
                 if (startIndex < 0) {
                     return@collectLatest
                 }
-                val newItems = messages.subList(startIndex, messages.size)
-                newItems.asSequence()
-                    .filter(LiveRoomMessage::shouldRenderLiveDanmaku)
-                    .forEach { msg ->
+                val batch = messages.subList(startIndex, messages.size)
+                val renderable = batch.filter(LiveRoomMessage::shouldRenderLiveDanmaku)
+                if (renderable.isNotEmpty()) {
+                    // 先预加载表情图片，弹幕渲染线程即可同步命中缓存并绘制为图片
+                    preloadLiveDanmakuEmotes(renderable)
+                    renderable.forEach { msg ->
                         overlayState.appendDanmaku(msg.toLiveDanmakuItem())
                     }
-                lastHandledMessageId = newItems.last().localId
+                }
+                lastHandledMessageId = batch.last().localId
             }
     }
 }
@@ -634,6 +639,45 @@ private fun LiveRoomMessage.shouldRenderLiveDanmaku(): Boolean {
     return !isMirror && content.isNotBlank()
 }
 
+private suspend fun preloadLiveDanmakuEmotes(messages: List<LiveRoomMessage>) {
+    val urls = buildList {
+        messages.forEach { msg ->
+            msg.emotes.forEach { add(it.url) }
+            msg.emote?.url?.let(::add)
+        }
+    }
+    if (urls.isNotEmpty()) {
+        DanmakuEmojiStore.preload(urls)
+    }
+}
+
+private fun LiveRoomMessage.buildDanmakuEmotes(): List<DanmakuEmote> {
+    if (emotes.isEmpty() && emote == null) return emptyList()
+    return buildList {
+        emotes.forEach { item ->
+            add(
+                DanmakuEmote(
+                    token = item.token,
+                    url = item.url,
+                    width = item.width,
+                    height = item.height
+                )
+            )
+        }
+        emote?.let { whole ->
+            add(
+                DanmakuEmote(
+                    token = content.trim(),
+                    url = whole.url,
+                    width = whole.width,
+                    height = whole.height,
+                    wholeMessage = true
+                )
+            )
+        }
+    }
+}
+
 private fun LiveRoomMessage.toLiveDanmakuItem(): DanmakuItem {
     return DanmakuItem(
         id = localId,
@@ -655,6 +699,7 @@ private fun LiveRoomMessage.toLiveDanmakuItem(): DanmakuItem {
         colorfulType = 0,
         type = 0,
         oid = 0L,
-        dmFromType = 0
+        dmFromType = 0,
+        emojis = buildDanmakuEmotes()
     )
 }

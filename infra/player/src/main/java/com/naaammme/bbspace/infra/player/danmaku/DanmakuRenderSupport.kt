@@ -2,6 +2,10 @@ package com.naaammme.bbspace.infra.player.danmaku
 
 import android.graphics.Color
 import android.os.SystemClock
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.DynamicDrawableSpan
+import android.text.style.ImageSpan
 import com.naaammme.bbspace.core.model.DanmakuConfig
 import com.naaammme.bbspace.core.model.DanmakuItem
 import master.flame.danmaku.api.DanmakuItemMapper
@@ -10,6 +14,7 @@ import master.flame.danmaku.api.PlayerTimeProvider
 import master.flame.danmaku.danmaku.model.BaseDanmaku
 import master.flame.danmaku.danmaku.model.IDisplayer
 import master.flame.danmaku.danmaku.model.android.DanmakuContext
+import master.flame.danmaku.danmaku.model.android.SpannedCacheStuffer
 import kotlin.math.roundToInt
 
 internal fun createDanmakuContext(
@@ -18,6 +23,8 @@ internal fun createDanmakuContext(
     return DanmakuContext.create()
         .setDanmakuStyle(IDisplayer.DANMAKU_STYLE_STROKEN, DANMAKU_STROKE_WIDTH)
         .setDanmakuMargin((density * DANMAKU_ROW_GAP_DP).roundToInt().coerceAtLeast(1))
+        // 默认的 SimpleTextCacheStuffer 只能绘制纯文本；图文混排（表情弹幕）需要 SpannedCacheStuffer
+        .setCacheStuffer(SpannedCacheStuffer(), null)
 }
 
 internal class DefaultDanmakuItemMapper : DanmakuItemMapper<DanmakuItem> {
@@ -26,10 +33,7 @@ internal class DefaultDanmakuItemMapper : DanmakuItemMapper<DanmakuItem> {
         item: DanmakuItem,
         danmakuContext: DanmakuContext
     ): BaseDanmaku? {
-        val text = item.content.trim()
-        if (text.isEmpty()) {
-            return null
-        }
+        val text = buildDanmakuText(item, danmakuContext) ?: return null
 
         val danmaku = DanmakuItemUtils.createTextDanmaku(
             danmakuContext,
@@ -47,6 +51,78 @@ internal class DefaultDanmakuItemMapper : DanmakuItemMapper<DanmakuItem> {
         danmaku.priority = if (item.pool != 0) 1 else 0
         return danmaku
     }
+}
+
+private val DANMAKU_EMOTE_REGEX = Regex("\\[[^\\[\\]]+\\]")
+
+/**
+ * 把弹幕文案中的表情触发词替换为表情图片 Span。
+ *
+ * 只使用已经预加载到内存的表情位图；未命中或尚未加载完成时保留原触发词文本，
+ * 没有任何表情被替换时返回原始字符串，走原来的纯文本绘制路径。
+ */
+private fun buildDanmakuText(
+    item: DanmakuItem,
+    danmakuContext: DanmakuContext
+): CharSequence? {
+    val raw = item.content.trim()
+    if (raw.isEmpty()) return null
+    if (item.emojis.isEmpty()) return raw
+
+    val textPx = resolveDanmakuTextSize(
+        fontSize = item.fontSize,
+        density = danmakuContext.displayer.density
+    ) * danmakuContext.scaleTextSize.coerceIn(0.1f, 4f)
+    if (textPx <= 0f) return raw
+
+    // 整条弹幕就是一张表情图片
+    val whole = item.emojis.firstOrNull { it.wholeMessage && it.url.isNotBlank() }
+    if (whole != null) {
+        val bitmap = DanmakuEmojiStore.peek(whole.url)
+        if (bitmap != null) {
+            val drawable = DanmakuEmojiDrawable(
+                bitmap = bitmap,
+                sourceWidth = whole.width,
+                sourceHeight = whole.height,
+                sidePx = textPx * WHOLE_EMOTE_SCALE
+            )
+            return SpannableStringBuilder(" ").apply {
+                setSpan(
+                    ImageSpan(drawable, DynamicDrawableSpan.ALIGN_BASELINE),
+                    0,
+                    1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+        }
+    }
+
+    val emoteByToken = item.emojis
+        .asSequence()
+        .filter { it.token.isNotBlank() && it.url.isNotBlank() }
+        .associateBy { it.token }
+    if (emoteByToken.isEmpty()) return raw
+
+    val builder = SpannableStringBuilder(raw)
+    var applied = false
+    DANMAKU_EMOTE_REGEX.findAll(raw).forEach { match ->
+        val emote = emoteByToken[match.value] ?: return@forEach
+        val bitmap = DanmakuEmojiStore.peek(emote.url) ?: return@forEach
+        val drawable = DanmakuEmojiDrawable(
+            bitmap = bitmap,
+            sourceWidth = emote.width,
+            sourceHeight = emote.height,
+            sidePx = textPx * INLINE_EMOTE_SCALE
+        )
+        builder.setSpan(
+            ImageSpan(drawable, DynamicDrawableSpan.ALIGN_BASELINE),
+            match.range.first,
+            match.range.last + 1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+        applied = true
+    }
+    return if (applied) builder else raw
 }
 
 internal class DanmakuPlayerTimeProvider(
@@ -186,3 +262,5 @@ private val DanmakuConfig.overlappingRules: Map<Int, Boolean>?
 internal const val DANMAKU_SEEK_SYNC_THRESHOLD_MS = 1_000L
 private const val DANMAKU_STROKE_WIDTH = 2f
 private const val DANMAKU_ROW_GAP_DP = 4f
+private const val INLINE_EMOTE_SCALE = 1.05f
+private const val WHOLE_EMOTE_SCALE = 1.3f
