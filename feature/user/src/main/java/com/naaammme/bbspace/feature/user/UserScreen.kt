@@ -43,6 +43,7 @@ fun UserScreen(
     onNavigate: (UserDest) -> Unit,
     onNavigateToDownload: () -> Unit,
     onOpenSpace: (SpaceRoute) -> Unit = {},
+    onOpenRelation: (Long, Int) -> Unit = { _, _ -> },
     vm: UserViewModel = hiltViewModel()
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
@@ -91,6 +92,8 @@ fun UserScreen(
             onNavigateToBbSpace = onNavigateToBbSpace,
             onNavigate = onNavigate,
             onNavigateToDownload = onNavigateToDownload,
+            onOpenRelation = onOpenRelation,
+            onOpenAccount = onNavigateToAccount,
             palette = palette,
             modifier = Modifier
                 .fillMaxSize()

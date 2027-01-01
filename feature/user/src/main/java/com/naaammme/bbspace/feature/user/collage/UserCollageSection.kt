@@ -74,6 +74,8 @@ internal fun UserCollageSection(
     onNavigateToBbSpace: () -> Unit,
     onNavigate: (UserDest) -> Unit,
     onNavigateToDownload: () -> Unit,
+    onOpenRelation: (Long, Int) -> Unit = { _, _ -> },
+    onOpenAccount: () -> Unit = {},
     palette: UserCollagePalette,
     modifier: Modifier = Modifier
 ) {
@@ -82,6 +84,22 @@ internal fun UserCollageSection(
             mid = it.mid,
             name = it.name.takeIf(String::isNotBlank)
         )
+    }
+    val userMid = user?.mid ?: 0L
+    val spaceAction: () -> Unit = if (userMid > 0L && spaceRoute != null) {
+        { onOpenSpace(spaceRoute) }
+    } else {
+        onOpenAccount
+    }
+    val openFollowing: () -> Unit = if (userMid > 0L) {
+        { onOpenRelation(userMid, 0) }
+    } else {
+        onOpenAccount
+    }
+    val openFollowers: () -> Unit = if (userMid > 0L) {
+        { onOpenRelation(userMid, 1) }
+    } else {
+        onOpenAccount
     }
 
     BoxWithConstraints(
@@ -114,21 +132,23 @@ internal fun UserCollageSection(
             frame = UserCollageFrames.avatar,
             shape = CircleShape,
             color = Color.Transparent,
-            onClick = spaceRoute?.let { { onOpenSpace(it) } }
+            onClick = spaceAction
         ) {
             UserAvatarTileContent(user = user)
         }
         CollageItem(
             frame = UserCollageFrames.name,
             shape = UserCollageShapes.octagon,
-            color = palette.tileHighlight
+            color = palette.tileHighlight,
+            onClick = spaceAction
         ) {
             UserNameTileContent(user = user)
         }
         CollageItem(
             frame = UserCollageFrames.dynamic,
             shape = UserCollageShapes.statHexagon,
-            color = palette.tilePrimary
+            color = palette.tilePrimary,
+            onClick = spaceAction
         ) {
             UserStatTileContent(
                 title = "动态",
@@ -138,7 +158,8 @@ internal fun UserCollageSection(
         CollageItem(
             frame = UserCollageFrames.following,
             shape = extraLarge,
-            color = palette.tileSurface
+            color = palette.tileSurface,
+            onClick = openFollowing
         ) {
             UserStatTileContent(
                 title = "关注",
@@ -148,7 +169,8 @@ internal fun UserCollageSection(
         CollageItem(
             frame = UserCollageFrames.follower,
             shape = UserCollageShapes.followerStar,
-            color = palette.tileSecondary
+            color = palette.tileSecondary,
+            onClick = openFollowers
         ) {
             UserStatTileContent(
                 title = "粉丝",

@@ -39,8 +39,10 @@ import com.naaammme.bbspace.core.designsystem.component.CapsuleListItem
 import com.naaammme.bbspace.core.designsystem.component.CollapsingTopBarScaffold
 import com.naaammme.bbspace.core.designsystem.component.SearchCapsuleField
 import com.naaammme.bbspace.feature.settings.components.SettingCategory
+import com.naaammme.bbspace.feature.settings.navigation.ABOUT_ROUTE
 import com.naaammme.bbspace.feature.settings.navigation.APPEARANCE_ROUTE
 import com.naaammme.bbspace.feature.settings.navigation.AUDIO_VIDEO_ROUTE
+import com.naaammme.bbspace.feature.settings.navigation.ERROR_LOG_ROUTE
 import com.naaammme.bbspace.feature.settings.navigation.FEED_SETTINGS_ROUTE
 import com.naaammme.bbspace.feature.settings.navigation.PERFORMANCE_ROUTE
 import com.naaammme.bbspace.feature.settings.navigation.PRIVACY_ROUTE
@@ -68,6 +70,8 @@ fun SettingsScreen(
         FEED_SETTINGS_ROUTE to onNavigateToFeed,
         AUDIO_VIDEO_ROUTE to onNavigateToAudioVideo,
         PRIVACY_ROUTE to onNavigateToPrivacy,
+        ABOUT_ROUTE to onNavigateToAbout,
+        ERROR_LOG_ROUTE to onNavigateToErrorLog,
     )
     val filtered = remember(query) {
         if (query.isBlank()) {
@@ -107,7 +111,7 @@ fun SettingsScreen(
             SettingsHomeItem(
                 icon = Icons.Default.Lock,
                 title = "隐私安全",
-                subtitle = "历史记录和缓存管理",
+                subtitle = "风控上报 设备信息 缓存管理",
                 onClick = onNavigateToPrivacy
             ),
             SettingsHomeItem(

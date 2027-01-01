@@ -24,13 +24,15 @@ private const val SPACE_ROUTE =
             "&$SPACE_FROM_ARG={$SPACE_FROM_ARG}" +
             "&$SPACE_FROM_VIEW_AID_ARG={$SPACE_FROM_VIEW_AID_ARG}"
 
+fun spaceRouteOf(route: SpaceRoute): String {
+    return "space/${route.mid}" +
+            "?$SPACE_NAME_ARG=${Uri.encode(route.name.orEmpty())}" +
+            "&$SPACE_FROM_ARG=${route.from}" +
+            "&$SPACE_FROM_VIEW_AID_ARG=${route.fromViewAid ?: -1L}"
+}
+
 fun NavController.navigateToSpace(route: SpaceRoute) {
-    navigate(
-        "space/${route.mid}" +
-                "?$SPACE_NAME_ARG=${Uri.encode(route.name.orEmpty())}" +
-                "&$SPACE_FROM_ARG=${route.from}" +
-                "&$SPACE_FROM_VIEW_AID_ARG=${route.fromViewAid ?: -1L}"
-    )
+    navigate(spaceRouteOf(route))
 }
 
 fun NavGraphBuilder.spaceScreen(

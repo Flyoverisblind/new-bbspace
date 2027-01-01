@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,11 +25,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -177,13 +181,6 @@ fun AboutScreen(
 
             item {
                 LinkCard(
-                    title = "加入 QQ 群",
-                    subtitle = "暂未设置"
-                )
-            }
-
-            item {
-                LinkCard(
                     title = "加入 Telegram 群组",
                     subtitle = "t.me/newbbspace",
                     url = "https://t.me/newbbspace"
@@ -262,25 +259,62 @@ private fun LinkCard(
 private fun SupportDevDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss) {
-        Box(
-            modifier = Modifier.padding(16.dp),
-            contentAlignment = Alignment.Center
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
         ) {
-            Card(
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
+                Text(
+                    text = "支持开发",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Image(
+                    painter = painterResource(id = R.drawable.support_tip_code),
+                    contentDescription = "赞赏码",
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "赞赏码暂未设置",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        .fillMaxWidth(0.82f)
+                        .aspectRatio(1f)
+                        .clip(MaterialTheme.shapes.medium),
+                    contentScale = ContentScale.Fit
+                )
+                Text(
+                    text = "扫描或保存赞赏码支持作者",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onDismiss) {
+                        Text("关闭")
+                    }
+                    Button(
+                        onClick = {
+                            if (saving) return@Button
+                            saving = true
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    runCatching { saveSupportTipCode(context) }.isSuccess
+                                }
+                                saving = false
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "已保存到相册" else "保存失败，请检查存储权限",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        enabled = !saving
+                    ) {
+                        Text(if (saving) "保存中..." else "保存到相册")
+                    }
                 }
             }
         }
@@ -288,6 +322,9 @@ private fun SupportDevDialog(onDismiss: () -> Unit) {
 }
 
 private fun saveSupportTipCode(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        throw IllegalStateException("Android 10 以下暂不支持直接保存到相册")
+    }
     val resolver = context.contentResolver
     val values = ContentValues().apply {
         put(
@@ -301,16 +338,22 @@ private fun saveSupportTipCode(context: Context) {
         )
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
-    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
-    resolver.openOutputStream(uri, "w")!!.use { output ->
-        context.resources.openRawResource(R.drawable.support_tip_code).use { input ->
-            input.copyTo(output)
-        }
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: throw IllegalStateException("无法创建媒体文件")
+    try {
+        resolver.openOutputStream(uri, "w")?.use { output ->
+            context.resources.openRawResource(R.drawable.support_tip_code).use { input ->
+                input.copyTo(output)
+            }
+        } ?: throw IllegalStateException("无法写入媒体文件")
+        resolver.update(
+            uri,
+            ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+            null,
+            null
+        )
+    } catch (e: Throwable) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw e
     }
-    resolver.update(
-        uri,
-        ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-        null,
-        null
-    )
 }

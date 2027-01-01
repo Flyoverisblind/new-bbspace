@@ -28,9 +28,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.boundsInRoot
@@ -43,6 +48,7 @@ import com.naaammme.bbspace.core.designsystem.component.AvatarImage
 import com.naaammme.bbspace.core.designsystem.component.CollapsingTopBarScaffold
 import com.naaammme.bbspace.core.designsystem.component.FilledTabRow
 import com.naaammme.bbspace.core.designsystem.seamless.SearchTransitionCoordinator
+import com.naaammme.bbspace.core.designsystem.seamless.SearchTransitionOrigin
 import com.naaammme.bbspace.core.model.LiveRoute
 import com.naaammme.bbspace.core.model.SpaceRoute
 import com.naaammme.bbspace.core.model.VideoTarget
@@ -171,6 +177,7 @@ private fun HomeTopBar(
     profileAvatar: String?,
     onSelectTab: (Int) -> Unit
 ) {
+    var searchBarBounds by remember { mutableStateOf<Rect?>(null) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -197,11 +204,14 @@ private fun HomeTopBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Card(
-                onClick = onNavigateToSearch,
+                onClick = {
+                    SearchTransitionCoordinator.record(searchBarBounds, SearchTransitionOrigin.SEARCH_BAR)
+                    onNavigateToSearch()
+                },
                 modifier = Modifier
                     .weight(1f)
                     .onGloballyPositioned { coordinates ->
-                        SearchTransitionCoordinator.searchBarBounds = coordinates.boundsInRoot()
+                        searchBarBounds = coordinates.boundsInRoot()
                     },
                 colors = CardDefaults.cardColors(
                     MaterialTheme.colorScheme.surface

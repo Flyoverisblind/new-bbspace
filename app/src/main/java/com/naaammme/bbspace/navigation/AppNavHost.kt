@@ -1,7 +1,12 @@
 package com.naaammme.bbspace.navigation
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.border
@@ -34,6 +39,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -49,35 +55,48 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.naaammme.bbspace.core.designsystem.component.roundScreenSafePadding
 import com.naaammme.bbspace.core.designsystem.seamless.SearchTransitionCoordinator
+import com.naaammme.bbspace.core.designsystem.seamless.SearchTransitionOrigin
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import com.naaammme.bbspace.core.designsystem.theme.LocalAnimations
 import com.naaammme.bbspace.core.designsystem.theme.ThemeConfig
 import com.naaammme.bbspace.core.designsystem.theme.TransitionStyle
 import com.naaammme.bbspace.core.designsystem.theme.buildNavTransitions
+import com.naaammme.bbspace.core.designsystem.theme.emphasizedEase
+import com.naaammme.bbspace.core.designsystem.theme.standardEase
 import com.naaammme.bbspace.core.model.FavoriteContentTarget
 import com.naaammme.bbspace.core.model.HistoryTarget
 import com.naaammme.bbspace.core.model.ImSessionItem
+import com.naaammme.bbspace.core.model.LiveRecordItem
 import com.naaammme.bbspace.core.model.LiveRoute
 import com.naaammme.bbspace.core.model.SpaceRoute
 import com.naaammme.bbspace.core.model.StreamPlaybackTarget
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import com.naaammme.bbspace.core.model.VideoSrc
 import com.naaammme.bbspace.core.model.VideoQueueItem
 import com.naaammme.bbspace.core.model.VideoTransitionCoordinator
@@ -171,7 +190,28 @@ fun AppNavHost(
     var videoHostSuppressed by remember { mutableStateOf(false) }
     var searchTransition by remember { mutableStateOf<SearchTransitionState?>(null) }
     var searchTransitionSource by remember { mutableStateOf<Rect?>(null) }
+    var searchTransitionOrigin by remember { mutableStateOf(SearchTransitionOrigin.SEARCH_BAR) }
     var seamlessSearchActive by remember { mutableStateOf(false) }
+    var videoDetailSuspended by remember { mutableStateOf(false) }
+    var videoSuspendReturnRoute by remember { mutableStateOf<String?>(null) }
+    val videoSpaceVisibleState = remember { mutableStateOf(false) }
+    var videoSpaceVisible by videoSpaceVisibleState
+    var videoSpaceRoute by remember { mutableStateOf<SpaceRoute?>(null) }
+    val backStackEntryState = rootNavController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntryState.value?.destination?.route
+    val glassActive = remember(rootNavController) {
+        derivedStateOf {
+            backStackEntryState.value?.destination?.route == MAIN_ROUTE &&
+                    playbackHostViewModel.hostMode != PlaybackHostMode.Expanded &&
+                    !videoSpaceVisibleState.value
+        }
+    }
+    val animations = LocalAnimations.current
+    val spaceOverlayAmount by animateFloatAsState(
+        targetValue = if (videoSpaceVisible) 1f else 0f,
+        animationSpec = animations.emphasizedEase(animations.long),
+        label = "video space overlay"
+    )
     val density = LocalDensity.current
     val statusBarsTopPx = with(density) {
         WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
@@ -212,6 +252,8 @@ fun AppNavHost(
         }
     }
     val closeVideoHost: () -> Unit = {
+        videoDetailSuspended = false
+        videoSuspendReturnRoute = null
         playbackHostViewModel.close()
     }
     val performDismissPlaybackHost: () -> Unit = {
@@ -251,16 +293,33 @@ fun AppNavHost(
         }
     }
     val openSpaceFromVideo: (SpaceRoute) -> Unit = { route ->
-        collapseExpandedPlayback()
-        dismissPlaybackHost()
-        rootNavController.navigateToSpace(route)
+        val target = playbackHostViewModel.currentTarget.value
+        if (hostMode == PlaybackHostMode.Expanded && target is StreamPlaybackTarget.Video) {
+            // 保留视频详情页在底层，UP 主页以单独的页面栈覆盖在其上，返回时可回到视频详情
+            videoSpaceRoute = route
+            videoSpaceVisible = true
+        } else {
+            collapseExpandedPlayback()
+            dismissPlaybackHost()
+            rootNavController.navigateToSpace(route)
+        }
     }
     val openDownloadFromVideo: () -> Unit = {
-        collapseExpandedPlayback()
-        dismissPlaybackHost()
+        val target = playbackHostViewModel.currentTarget.value
+        if (hostMode == PlaybackHostMode.Expanded && target is StreamPlaybackTarget.Video) {
+            // 暂时收起全屏播放页并保留会话，返回原页面时恢复视频详情页
+            videoSuspendReturnRoute = currentRoute
+            playbackHostViewModel.suspendHost()
+            videoDetailSuspended = true
+        } else {
+            collapseExpandedPlayback()
+            dismissPlaybackHost()
+        }
         rootNavController.navigateToDownload()
     }
     val goHomeFromVideo: () -> Unit = {
+        videoDetailSuspended = false
+        videoSuspendReturnRoute = null
         collapseExpandedPlayback()
         dismissPlaybackHost()
         rootNavController.popBackStack(MAIN_ROUTE, false)
@@ -285,17 +344,22 @@ fun AppNavHost(
         }
     }
     val openVideo: (VideoTarget) -> Unit = { target ->
+        videoDetailSuspended = false
+        videoSuspendReturnRoute = null
         startCompatVideoTransition(target)
         playbackHostViewModel.expand()
         videoViewModel.openRoot(target)
     }
     val openSearch: () -> Unit = {
         if (themeConfig.videoTransitionEnabled) {
-            val source = SearchTransitionCoordinator.searchBarBounds ?: fallbackSearchRect
+            val source = SearchTransitionCoordinator.bounds ?: fallbackSearchRect
+            val origin = SearchTransitionCoordinator.origin
             searchTransitionSource = source
+            searchTransitionOrigin = origin
             seamlessSearchActive = true
             searchTransition = SearchTransitionState(
                 source = source,
+                origin = origin,
                 phase = SearchTransitionPhase.Opening
             )
         } else {
@@ -303,7 +367,7 @@ fun AppNavHost(
         }
     }
     val closeSearch: () -> Unit = {
-        val source = searchTransitionSource ?: SearchTransitionCoordinator.searchBarBounds
+        val source = searchTransitionSource ?: SearchTransitionCoordinator.bounds
         if (
             themeConfig.videoTransitionEnabled &&
             source != null &&
@@ -312,11 +376,27 @@ fun AppNavHost(
             seamlessSearchActive = true
             searchTransition = SearchTransitionState(
                 source = source,
+                origin = searchTransitionOrigin,
                 phase = SearchTransitionPhase.Closing
             )
             rootNavController.popBackStack()
         } else {
             rootNavController.popBackStack()
+        }
+    }
+    LaunchedEffect(currentRoute, hostMode) {
+        if (
+            videoDetailSuspended &&
+            currentRoute != null &&
+            currentRoute == videoSuspendReturnRoute &&
+            hostMode == PlaybackHostMode.Hidden &&
+            !videoSpaceVisible
+        ) {
+            videoDetailSuspended = false
+            videoSuspendReturnRoute = null
+            if (playbackHostViewModel.currentTarget.value is StreamPlaybackTarget.Video) {
+                playbackHostViewModel.expand()
+            }
         }
     }
     val openVideoPlaylist: (List<VideoQueueItem>, Int) -> Unit = { items, startIndex ->
@@ -334,6 +414,47 @@ fun AppNavHost(
         liveViewModel.openRoute(route)
         playbackHostViewModel.openLive(route)
         playbackHostViewModel.expand()
+    }
+    val openLiveRecordPlaylist: (List<LiveRecordItem>, Int) -> Unit = { records, startIndex ->
+        val playable = records.mapNotNull { item ->
+            val start = item.startTimeSec ?: return@mapNotNull null
+            val end = item.endTimeSec ?: return@mapNotNull null
+            if (item.liveKey.isNullOrBlank() || item.uid <= 0L) return@mapNotNull null
+            VideoQueueItem(
+                target = VideoTarget.LiveRecord(
+                    recordId = item.recordId,
+                    liveKey = item.liveKey,
+                    uid = item.uid,
+                    roomId = item.roomId,
+                    startTimeSec = start,
+                    endTimeSec = end,
+                    title = item.title,
+                    cover = item.cover,
+                    ownerName = item.ownerName,
+                    ownerFace = item.ownerFace,
+                    avid = item.avid,
+                    cid = item.cid,
+                    viewCount = item.viewCount,
+                    danmakuCount = item.danmakuCount
+                ),
+                title = item.title,
+                cover = item.cover,
+                ownerName = item.ownerName,
+                durationText = item.durationSec?.let { seconds ->
+                    val m = seconds / 60
+                    val s = seconds % 60
+                    "%d:%02d".format(m, s)
+                }
+            )
+        }
+        if (playable.isNotEmpty()) {
+            playbackHostViewModel.expand()
+            videoViewModel.openPlaylist(
+                title = "直播回放列表",
+                items = playable,
+                startIndex = startIndex.coerceIn(0, playable.lastIndex)
+            )
+        }
     }
     val openHistoryTarget: (HistoryTarget?) -> Unit = { target ->
         when (target) {
@@ -424,6 +545,7 @@ fun AppNavHost(
                     glassNoise = themeConfig.glassNoise,
                     videoTransitionRadiusDp = themeConfig.videoTransitionRadiusDp,
                     onNavigateToSpace = rootNavController::navigateToSpace,
+                    onNavigateToSpaceRelation = rootNavController::navigateToSpaceRelation,
                     onNavigateToLive = openLive,
                     onNavigateToArticle = openArticle,
                     onNavigateToDynamicDetail = rootNavController::navigateToDynamicDetail,
@@ -431,7 +553,8 @@ fun AppNavHost(
                     onNavigateToMsgFeed = { rootNavController.navigateToMsgFeed() },
                     onNavigateToImConversation = { item ->
                         rootNavController.navigateToImConversation(item)
-                    }
+                    },
+                    glassActive = glassActive
                 )
             }
 
@@ -514,47 +637,7 @@ fun AppNavHost(
                     rootNavController.navigateToDynamicDetail(opusId)
                 },
                 onOpenLive = openLive,
-                onOpenLiveRecord = { records, startIndex ->
-                    val playable = records.mapNotNull { item ->
-                        val start = item.startTimeSec ?: return@mapNotNull null
-                        val end = item.endTimeSec ?: return@mapNotNull null
-                        if (item.liveKey.isNullOrBlank() || item.uid <= 0L) return@mapNotNull null
-                        VideoQueueItem(
-                            target = VideoTarget.LiveRecord(
-                                recordId = item.recordId,
-                                liveKey = item.liveKey,
-                                uid = item.uid,
-                                roomId = item.roomId,
-                                startTimeSec = start,
-                                endTimeSec = end,
-                                title = item.title,
-                                cover = item.cover,
-                                ownerName = item.ownerName,
-                                ownerFace = item.ownerFace,
-                                avid = item.avid,
-                                cid = item.cid,
-                                viewCount = item.viewCount,
-                                danmakuCount = item.danmakuCount
-                            ),
-                            title = item.title,
-                            cover = item.cover,
-                            ownerName = item.ownerName,
-                            durationText = item.durationSec?.let { seconds ->
-                                val m = seconds / 60
-                                val s = seconds % 60
-                                "%d:%02d".format(m, s)
-                            }
-                        )
-                    }
-                    if (playable.isNotEmpty()) {
-                        playbackHostViewModel.expand()
-                        videoViewModel.openPlaylist(
-                            title = "直播回放列表",
-                            items = playable,
-                            startIndex = startIndex.coerceIn(0, playable.lastIndex)
-                        )
-                    }
-                },
+                onOpenLiveRecord = openLiveRecordPlaylist,
                 onOpenIm = { mid, name, avatar ->
                     rootNavController.navigateToImConversation(
                         ImSessionItem(
@@ -591,7 +674,6 @@ fun AppNavHost(
             dynamicDetailScreen(
                 onBack = { rootNavController.popBackStack() },
                 onOpenSpace = { route ->
-                    rootNavController.popBackStack()
                     rootNavController.navigateToSpace(route)
                 }
             )
@@ -618,7 +700,12 @@ fun AppNavHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = videoHostAlpha }
+                .graphicsLayer {
+                    alpha = videoHostAlpha
+                    val scale = 1f - 0.06f * spaceOverlayAmount
+                    scaleX = scale
+                    scaleY = scale
+                }
         ) {
         PlaybackHost(
             mode = playbackMode,
@@ -643,6 +730,38 @@ fun AppNavHost(
             videoViewModel = videoViewModel,
             liveViewModel = liveViewModel
         )
+        }
+
+        AnimatedVisibility(
+            visible = videoSpaceVisible,
+            enter = slideInHorizontally(
+                animationSpec = animations.emphasizedEase(animations.long)
+            ) { fullWidth -> fullWidth } + fadeIn(animations.standardEase(animations.medium)),
+            exit = slideOutHorizontally(
+                animationSpec = animations.emphasizedEase(animations.medium)
+            ) { fullWidth -> fullWidth } + fadeOut(animations.standardEase(animations.short)),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(90f)
+        ) {
+            videoSpaceRoute?.let { spaceRoute ->
+                VideoSpaceHost(
+                    route = spaceRoute,
+                    onDismiss = { videoSpaceVisible = false },
+                    onOpenVideo = { target ->
+                        videoSpaceVisible = false
+                        openVideo(target)
+                    },
+                    onOpenLive = { liveRoute ->
+                        videoSpaceVisible = false
+                        openLive(liveRoute)
+                    },
+                    onOpenLiveRecord = { records, startIndex ->
+                        videoSpaceVisible = false
+                        openLiveRecordPlaylist(records, startIndex)
+                    }
+                )
+            }
         }
 
         if (themeConfig.videoTransitionEnabled) {
@@ -711,13 +830,36 @@ private fun MainTabsScaffold(
     glassNoise: Float,
     videoTransitionRadiusDp: Int,
     onNavigateToSpace: (SpaceRoute) -> Unit,
+    onNavigateToSpaceRelation: (Long, Int) -> Unit,
     onNavigateToLive: (LiveRoute) -> Unit,
     onNavigateToArticle: (String, Int) -> Unit,
     onNavigateToDynamicDetail: (String) -> Unit,
     onNavigateToListenDetail: (Long, Int, Long, String, String, String) -> Unit,
     onNavigateToMsgFeed: () -> Unit,
-    onNavigateToImConversation: (ImSessionItem) -> Unit
+    onNavigateToImConversation: (ImSessionItem) -> Unit,
+    glassActive: State<Boolean>
 ) {
+    // 页面处于转场动画中（生命周期未到 RESUMED）时暂停毛玻璃模糊，
+    // 避免 RenderEffect 与缩放/淡入转场同时作用出现花屏；转场结束后自动恢复。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hostResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> hostResumed = true
+                Lifecycle.Event.ON_PAUSE -> hostResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        hostResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    val blurEnabled = glassActive.value && hostResumed
     val saveableStateHolder = rememberSaveableStateHolder()
     val userViewModel: UserViewModel = hiltViewModel()
     val userState by userViewModel.uiState.collectAsStateWithLifecycle()
@@ -734,7 +876,11 @@ private fun MainTabsScaffold(
             .background(MaterialTheme.colorScheme.background)
             .nestedScroll(navVisibilityController.connection)
     ) {
-        Box(modifier = Modifier.fillMaxSize().hazeSource(hazeState)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (blurEnabled) Modifier.hazeSource(hazeState) else Modifier)
+        ) {
         TopLevelRoute.entries.forEach { tab ->
             if (currentTab == tab) {
                 saveableStateHolder.SaveableStateProvider(tab.route) {
@@ -767,7 +913,8 @@ private fun MainTabsScaffold(
                             onNavigateToBbSpace = onNavigateToBbSpace,
                             onNavigate = onNavigateFromUser,
                             onNavigateToDownload = onNavigateToDownload,
-                            onOpenSpace = onNavigateToSpace
+                            onOpenSpace = onNavigateToSpace,
+                            onOpenRelation = onNavigateToSpaceRelation
                         )
                     }
                 }
@@ -793,7 +940,8 @@ private fun MainTabsScaffold(
             glassNoise = glassNoise,
             hazeState = hazeState,
             onTabChange = onTabChange,
-            onNavigateToSearch = onNavigateToSearch
+            onNavigateToSearch = onNavigateToSearch,
+            glassEnabled = blurEnabled
         )
     }
 }
@@ -809,7 +957,8 @@ private fun TopLevelFloatingNavigation(
     glassNoise: Float,
     hazeState: HazeState,
     onTabChange: (TopLevelRoute) -> Unit,
-    onNavigateToSearch: () -> Unit
+    onNavigateToSearch: () -> Unit,
+    glassEnabled: Boolean = true
 ) {
     val toolbarShape = MaterialTheme.shapes.extraLarge
     val edgePaddingPx = with(LocalDensity.current) { topLevelNavEdgePadding.toPx() }
@@ -835,23 +984,36 @@ private fun TopLevelFloatingNavigation(
             )
         }
     }
+    var searchFabBounds by remember { mutableStateOf<Rect?>(null) }
     val searchFab: @Composable () -> Unit = {
-        Box(modifier = Modifier.size(56.dp)) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .onGloballyPositioned { coordinates ->
+                    searchFabBounds = coordinates.boundsInRoot()
+                }
+        ) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(CircleShape)
-                    .hazeEffect(
-                        state = hazeState,
-                        style = HazeStyle(
-                            backgroundColor = Color.Transparent,
-                            tint = HazeTint(Color.White.copy(alpha = glassAlpha)),
-                            blurRadius = (glassBlurDp + 4).dp,
-                            noiseFactor = glassNoise,
-                            fallbackTint = HazeTint(
-                                Color.White.copy(alpha = glassAlpha * 0.9f)
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.hazeEffect(
+                                state = hazeState,
+                                style = HazeStyle(
+                                    backgroundColor = Color.Transparent,
+                                    tint = HazeTint(Color.White.copy(alpha = glassAlpha)),
+                                    blurRadius = (glassBlurDp + 4).dp,
+                                    noiseFactor = glassNoise,
+                                    fallbackTint = HazeTint(
+                                        Color.White.copy(alpha = glassAlpha * 0.9f)
+                                    )
+                                )
                             )
-                        )
+                        } else {
+                            Modifier
+                        }
                     )
                     .background(
                         Brush.verticalGradient(
@@ -874,7 +1036,10 @@ private fun TopLevelFloatingNavigation(
                     )
             )
             FloatingActionButton(
-                onClick = onNavigateToSearch,
+                onClick = {
+                    SearchTransitionCoordinator.record(searchFabBounds, SearchTransitionOrigin.SEARCH_FAB)
+                    onNavigateToSearch()
+                },
                 modifier = Modifier.align(Alignment.Center),
                 containerColor = Color.Transparent,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -897,17 +1062,23 @@ private fun TopLevelFloatingNavigation(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(toolbarShape)
-                    .hazeEffect(
-                        state = hazeState,
-                        style = HazeStyle(
-                            backgroundColor = Color.Transparent,
-                            tint = HazeTint(Color.White.copy(alpha = glassAlpha)),
-                            blurRadius = glassBlurDp.dp,
-                            noiseFactor = glassNoise,
-                            fallbackTint = HazeTint(
-                                Color.White.copy(alpha = glassAlpha * 0.9f)
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.hazeEffect(
+                                state = hazeState,
+                                style = HazeStyle(
+                                    backgroundColor = Color.Transparent,
+                                    tint = HazeTint(Color.White.copy(alpha = glassAlpha)),
+                                    blurRadius = glassBlurDp.dp,
+                                    noiseFactor = glassNoise,
+                                    fallbackTint = HazeTint(
+                                        Color.White.copy(alpha = glassAlpha * 0.9f)
+                                    )
+                                )
                             )
-                        )
+                        } else {
+                            Modifier
+                        }
                     )
                     .background(
                         Brush.verticalGradient(

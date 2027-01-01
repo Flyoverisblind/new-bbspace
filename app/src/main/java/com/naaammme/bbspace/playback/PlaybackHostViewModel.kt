@@ -71,6 +71,16 @@ class PlaybackHostViewModel @Inject constructor(
         _hostMode.value = PlaybackHostMode.Expanded
     }
 
+    /**
+     * 临时隐藏全屏播放页但保留播放会话与页面状态，
+     * 用于从视频详情页进入其他页面后再返回视频详情页。
+     */
+    fun suspendHost() {
+        if (_hostMode.value == PlaybackHostMode.Expanded) {
+            _hostMode.value = PlaybackHostMode.Hidden
+        }
+    }
+
     fun minimize() {
         if (!miniPlayerAvailable.value) return
         if (currentTarget.value == null) return
